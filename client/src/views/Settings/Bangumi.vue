@@ -10,7 +10,11 @@
         </h2>
         <div class="settings__description">
             <a class="link" href="https://bgm.tv/" target="_blank">Bangumi (bgm.tv)</a> の個人アクセストークンを使ってアカウントを連携します。<br>
-            今後、視聴した番組を Bangumi の視聴状況へ反映する機能で利用されます。<br>
+            視聴した番組の進捗同期や、シリーズ一覧での作品情報の表示に利用されます。<br>
+        </div>
+        <div class="settings__quote mt-4">
+            Bangumi (bgm.tv) は中国語圏のユーザー向けに運営されている作品データベース・記録サイトです。<br>
+            有効にすると、シリーズ画面や番組一覧などに中国語のタイトルやあらすじが表示される場合があります。<br>
         </div>
         <div class="settings__content" :class="{'settings__content--loading': isLoading}">
             <div class="bangumi-account bangumi-account--anonymous"
@@ -49,6 +53,16 @@
                         <Icon icon="fluent:plug-disconnected-20-filled" class="mr-2" height="22" />連携解除
                     </v-btn>
                 </div>
+            </div>
+            <div class="settings__item settings__item--switch">
+                <label class="settings__item-heading" for="show_bangumi_chinese_info">Bangumi の中国語タイトル・あらすじを表示する</label>
+                <label class="settings__item-label" for="show_bangumi_chinese_info">
+                    オンにすると、シリーズ一覧・詳細画面に Bangumi (bgm.tv) 由来の中国語タイトルや中国語あらすじを表示します。デフォルトはオンです。<br>
+                    カバー画像や日本語のあらすじ・作品ページへのリンク・視聴進捗の同期は維持したまま、ページ上の中国語表示だけを非表示にしたい場合はオフにしてください。<br>
+                </label>
+                <v-switch class="settings__item-switch" color="primary" id="show_bangumi_chinese_info" hide-details
+                    v-model="settingsStore.settings.show_bangumi_chinese_info">
+                </v-switch>
             </div>
             <div class="settings__item">
                 <div class="settings__item-heading">個人アクセストークンについて</div>
@@ -95,10 +109,12 @@ import { onMounted, ref } from 'vue';
 
 import Message from '@/message';
 import Bangumi from '@/services/Bangumi';
+import useSettingsStore from '@/stores/SettingsStore';
 import useUserStore from '@/stores/UserStore';
 import SettingsBase from '@/views/Settings/Base.vue';
 
 
+const settingsStore = useSettingsStore();
 const userStore = useUserStore();
 
 // 個人アクセストークンはダイアログを閉じるたびに破棄し、画面上へ残さない

@@ -36,12 +36,14 @@ export interface IRemoteChapter {
  * 受信側が State メッセージで通知する再生状態。
  * サーバーは state を不透明な dict として中継するだけなので、この型がクライアント間の唯一の契約になる。
  */
+export const KOMOREBI_SELF_SOURCE_ID = 'komorebi:self';
+
 export interface IRemotePlaybackState {
     capabilities?: {commands: string[];};
     input_sources?: IRemoteInputSource[];
     source_command_result?: {command_id: string; status: 'Applied' | 'Failed'; error_code?: string;};
     input_signal?: {source_id: string; status: string; reason?: string;};
-    content_type: 'Idle' | 'Live' | 'Recorded';
+    content_type: 'Idle' | 'Live' | 'Recorded' | 'Input';
     title?: string;
     subtitle?: string;
     artwork_url?: string;
@@ -60,6 +62,7 @@ export interface IRemotePlaybackState {
     is_chase_playback?: boolean;
     chapters?: IRemoteChapter[];
     cm_skip_mode?: RemoteCMSkipMode;
+    series_id?: number | null;
     supports_nhk_exclusion: boolean;
     nhk_exclusion_mode: 'OFF' | 'ON' | 'TEMPORARY';
     nhk_exclusion_expires_at: number | null;

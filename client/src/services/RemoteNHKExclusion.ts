@@ -19,6 +19,10 @@ export class TemporaryNHKHideGesture {
         return true;
     }
 
+    get count(): number {
+        return this.tapCount;
+    }
+
     reset(): void {
         this.tapCount = 0;
         this.lastTapAt = null;

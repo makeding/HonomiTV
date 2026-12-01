@@ -3,7 +3,7 @@
         <div class="series-episode-list__header">
             <div class="series-episode-list__titles">
                 <h3>{{title}}</h3>
-                <small v-if="bangumiSubjectNameCn">{{bangumiSubjectNameCn}}</small>
+                <small v-if="showBangumiChineseInfo && bangumiSubjectNameCn">{{bangumiSubjectNameCn}}</small>
             </div>
             <span>{{seriesCountLabel}}</span>
         </div>
@@ -14,7 +14,7 @@
             </div>
             <div class="series-episode-list__bangumi-profile">
                 <p v-if="japaneseSummary">{{japaneseSummary}}</p>
-                <p v-if="chineseSummary" class="series-episode-list__chinese-summary">{{chineseSummary}}</p>
+                <p v-if="showBangumiChineseInfo && chineseSummary" class="series-episode-list__chinese-summary">{{chineseSummary}}</p>
                 <a :href="`https://bgm.tv/subject/${bangumiSubjectId}`"
                     target="_blank" rel="noopener noreferrer" @click.stop>
                     Bangumi で作品情報を見る
@@ -174,6 +174,7 @@ import RecordedProgramMenu from '@/components/Videos/RecordedProgramMenu.vue';
 import Message from '@/message';
 import { IRecordedProgram } from '@/services/Videos';
 import Videos from '@/services/Videos';
+import useSettingsStore from '@/stores/SettingsStore';
 import Utils, { dayjs } from '@/utils';
 
 const props = defineProps<{
@@ -191,6 +192,8 @@ const emit = defineEmits<{
     (e: 'heightChanged', height: number): void;
 }>();
 const router = useRouter();
+const settingsStore = useSettingsStore();
+const showBangumiChineseInfo = computed(() => settingsStore.settings.show_bangumi_chinese_info);
 
 interface IEpisodeSlot {
     key: string;

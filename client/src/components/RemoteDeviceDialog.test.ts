@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
         };
     },
     handoff: vi.fn(),
+    routerPush: vi.fn(),
+    fetchOnAirSeriesList: vi.fn(),
 }));
 
 vi.mock('@/stores/SettingsStore', () => ({
@@ -24,12 +26,19 @@ vi.mock('@/services/RemoteHandoff', () => ({
     handoffCurrentPlaybackToDevice: mocks.handoff,
 }));
 
+vi.mock('@/services/Series', () => ({
+    default: {
+        fetchOnAirSeriesList: mocks.fetchOnAirSeriesList,
+    },
+}));
+
 vi.mock('vue-router', () => ({
     useRoute: () => ({path: '/tv/', fullPath: '/tv/'}),
-    useRouter: () => ({push: vi.fn()}),
+    useRouter: () => ({push: mocks.routerPush}),
 }));
 
 vi.mock('@/services/RemoteControl', () => ({
+    KOMOREBI_SELF_SOURCE_ID: 'komorebi:self',
     default: {
         fetchDevices: vi.fn(),
         subscribeDevices: vi.fn(),
@@ -148,6 +157,8 @@ beforeEach(() => {
         },
     });
     mocks.handoff.mockResolvedValue('Success');
+    mocks.routerPush.mockResolvedValue(undefined);
+    mocks.fetchOnAirSeriesList.mockResolvedValue({current_season_id: '2026-10', seasons: []});
     vi.mocked(RemoteControl.selectSource).mockResolvedValue('cmd-1');
     vi.mocked(RemoteControl.sendCommand).mockResolvedValue(true);
     vi.mocked(RemoteControl.sendTemporaryNHKHideCommand).mockResolvedValue({type: 'Accepted', command_id: 'nhk-1'});
@@ -311,6 +322,239 @@ describe('RemoteDeviceDialog', () => {
         } finally {
             wrapper.unmount();
             activator.remove();
+        }
+    });
+
+    it('外部入力 (Input) ではプレイヤー操作を隠し、外部入力名と信号状態を表示する', async () => {
+        const {wrapper, activator} = await openDialogWithDevices([
+            createDevice({
+                content_type: 'Input',
+                title: 'HDMI 1',
+                position_seconds: 120,
+                duration_seconds: 600,
+                can_seek: false,
+                input_signal: {source_id: 'hdmi1', status: 'Available'},
+            }),
+        ]);
+        try {
+            expect(wrapper.text()).toContain('外部入力を表示中');
+            expect(wrapper.text()).toContain('HDMI 1');
+            expect(wrapper.text()).toContain('映像信号を受信中');
+            expect(wrapper.find('.remote-device-menu__seek-bar').exists()).toBe(false);
+            expect(wrapper.find('.remote-device-menu__controls').exists()).toBe(false);
+            expect(wrapper.find('.remote-device-menu__cm-skip').exists()).toBe(false);
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('ライブ再生中は非対応メッセージを出さず、シーク系ボタンと CM スキップを無効化してレイアウトを維持する', async () => {
+        const {wrapper, activator} = await openDialogWithDevices([
+            createDevice({
+                content_type: 'Live',
+                title: 'ニュース',
+                subtitle: 'テレビ東京',
+                is_playing: true,
+                can_seek: false,
+            }),
+        ]);
+        try {
+            expect(wrapper.text()).toContain('ライブ再生中');
+            expect(wrapper.text()).not.toContain('このテレビは再生位置の移動に対応していません');
+            expect(wrapper.findAll('.remote-device-menu__controls button')).toHaveLength(6);
+            expect(wrapper.get('.remote-device-menu__cm-skip-toggle').attributes('disabled')).toBeDefined();
+            expect(wrapper.get('.remote-device-menu__cm-skip-action').attributes('disabled')).toBeDefined();
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('録画再生中は CM スキップを初期状態で折りたたみ、展開するとモード切替を表示する', async () => {
+        const {wrapper, activator} = await openDialogWithDevices([
+            createDevice({
+                content_type: 'Recorded',
+                title: '録画番組',
+                is_playing: true,
+                can_seek: true,
+                position_seconds: 100,
+                duration_seconds: 3600,
+                cm_skip_mode: 'Manual',
+                chapters: [],
+            }),
+        ]);
+        try {
+            const toggle = wrapper.get('.remote-device-menu__cm-skip-toggle');
+            expect(toggle.attributes('aria-expanded')).toBe('false');
+            expect(toggle.text()).toContain('手動');
+            expect(wrapper.get('.remote-device-menu__cm-skip-panel').attributes('style')).toContain('display: none');
+            expect(wrapper.get('.remote-device-menu__cm-skip-action').text()).toContain('本編へ');
+
+            await toggle.trigger('click');
+            expect(toggle.attributes('aria-expanded')).toBe('true');
+            expect(wrapper.get('.remote-device-menu__cm-skip-panel').attributes('style') ?? '').not.toContain('display: none');
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('外部入力数が偶数のとき Komorebi 自身タイルを全幅 1 行表示し、奇数のときは半幅表示にする', async () => {
+        const komorebiSelf: IRemoteInputSource = {
+            id: 'komorebi:self',
+            label: 'Komorebi',
+            type: 'App',
+            connection_state: 'Connected',
+            selectable: true,
+            selected: true,
+            channels: [],
+        };
+        const evenSources: IRemoteInputSource[] = [
+            komorebiSelf,
+            defaultSources[0],
+            {...defaultSources[1], selected: false, channels: []},
+            defaultSources[2],
+            {id: 'hdmi3', label: 'HDMI 3', type: 'HDMI', connection_state: 'Standby', selectable: true, selected: false, channels: []},
+        ];
+        const {wrapper: evenWrapper, activator: act1} = await openDialogWithDevices([
+            createDevice({input_sources: evenSources}),
+        ]);
+        try {
+            await evenWrapper.get('.remote-device-menu__sources-toggle').trigger('click');
+            const tiles = evenWrapper.findAll('.remote-device-menu__source-tile');
+            expect(tiles[0].classes()).toContain('remote-device-menu__source-tile--full-row');
+        } finally {
+            evenWrapper.unmount();
+            act1.remove();
+        }
+
+        const oddSources: IRemoteInputSource[] = [
+            komorebiSelf,
+            defaultSources[0],
+            {...defaultSources[1], selected: false, channels: []},
+            defaultSources[2],
+        ];
+        const {wrapper: oddWrapper, activator: act2} = await openDialogWithDevices([
+            createDevice({input_sources: oddSources}),
+        ]);
+        try {
+            await oddWrapper.get('.remote-device-menu__sources-toggle').trigger('click');
+            const tiles = oddWrapper.findAll('.remote-device-menu__source-tile');
+            expect(tiles[0].classes()).not.toContain('remote-device-menu__source-tile--full-row');
+        } finally {
+            oddWrapper.unmount();
+            act2.remove();
+        }
+    });
+
+    it('音量はミュートボタンと音量 − / ＋ ステッパーを分離して表示し、それぞれコマンドを送信する', async () => {
+        const {wrapper, activator} = await openDialogWithDevices([createDevice()]);
+        try {
+            const muteButton = wrapper.get('.remote-device-menu__volume-mute');
+            const stepperButtons = wrapper.findAll('.remote-device-menu__volume-stepper button');
+            expect(stepperButtons).toHaveLength(2);
+
+            await muteButton.trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'VolumeMute'});
+
+            await stepperButtons[0].trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'VolumeDown'});
+
+            await stepperButtons[1].trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'VolumeUp'});
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('再生中番組を 1 回クリックすると、今期放送中のシリーズは /series/on-air/:id へ、それ以外は /series/:id へ遷移する', async () => {
+        mocks.fetchOnAirSeriesList.mockResolvedValueOnce({
+            current_season_id: '2026-10',
+            seasons: [
+                {
+                    season_id: '2026-10',
+                    season_label: '2026年秋',
+                    is_current: true,
+                    start_date: '2026-10-01',
+                    end_date: '2026-12-31',
+                    series_list: [{id: 42}],
+                },
+            ],
+        });
+        const {wrapper: onAirWrapper, activator: act1} = await openDialogWithDevices([
+            createDevice({content_type: 'Recorded', title: '今期アニメ', series_id: 42}),
+        ]);
+        try {
+            await onAirWrapper.get('.remote-device-menu__media-info').trigger('click');
+            await flushPromises();
+            expect(mocks.routerPush).toHaveBeenCalledWith('/series/on-air/42');
+        } finally {
+            onAirWrapper.unmount();
+            act1.remove();
+        }
+
+        mocks.routerPush.mockClear();
+        mocks.fetchOnAirSeriesList.mockResolvedValueOnce({
+            current_season_id: '2026-10',
+            seasons: [
+                {
+                    season_id: '2026-10',
+                    season_label: '2026年秋',
+                    is_current: true,
+                    start_date: '2026-10-01',
+                    end_date: '2026-12-31',
+                    series_list: [{id: 99}],
+                },
+            ],
+        });
+        const {wrapper: archiveWrapper, activator: act2} = await openDialogWithDevices([
+            createDevice({content_type: 'Recorded', title: '過去アニメ', series_id: 77}),
+        ]);
+        try {
+            await archiveWrapper.get('.remote-device-menu__media-info').trigger('click');
+            await flushPromises();
+            expect(mocks.routerPush).toHaveBeenCalledWith('/series/77');
+        } finally {
+            archiveWrapper.unmount();
+            act2.remove();
+        }
+    });
+
+    it('アートワークの単押しはシリーズへ遷移し、5 連タップは遷移せず N〇K 除外モードを起動する', async () => {
+        vi.useFakeTimers();
+        mocks.fetchOnAirSeriesList.mockResolvedValue({current_season_id: '2026-10', seasons: []});
+        const {wrapper: singleWrapper, activator: act1} = await openDialogWithDevices([
+            createDevice({content_type: 'Recorded', title: '録画番組', series_id: 55}),
+        ]);
+        try {
+            await singleWrapper.get('.remote-device-menu__artwork').trigger('click');
+            await vi.advanceTimersByTimeAsync(350);
+            await flushPromises();
+            expect(mocks.routerPush).toHaveBeenCalledWith('/series/55');
+        } finally {
+            singleWrapper.unmount();
+            act1.remove();
+        }
+
+        mocks.routerPush.mockClear();
+        const {wrapper: nhkWrapper, activator: act2} = await openDialogWithDevices([
+            createDevice({content_type: 'Recorded', title: '録画番組', series_id: 55}),
+        ]);
+        try {
+            const artworkButton = nhkWrapper.get('.remote-device-menu__artwork');
+            for (let i = 0; i < 5; i++) {
+                await artworkButton.trigger('click');
+                await vi.advanceTimersByTimeAsync(100);
+            }
+            await vi.advanceTimersByTimeAsync(400);
+            await flushPromises();
+            expect(RemoteControl.sendTemporaryNHKHideCommand).toHaveBeenCalledWith('tv-1');
+            expect(mocks.routerPush).not.toHaveBeenCalled();
+        } finally {
+            nhkWrapper.unmount();
+            act2.remove();
         }
     });
 });

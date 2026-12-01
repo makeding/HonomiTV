@@ -83,6 +83,7 @@ export interface IClientSettings {
     capture_filename_pattern: string;
     // capture_copy_to_clipboard: 同期無効
     // sync_settings: 同期無効
+    show_bangumi_chinese_info: boolean;
     prefer_posting_to_nicolive: boolean;
     comment_speed_rate: number;
     comment_font_size: number;

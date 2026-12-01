@@ -116,6 +116,7 @@ export interface ILocalClientSettings extends IClientSettings {
     capture_filename_pattern: string;
     capture_copy_to_clipboard: boolean;
     sync_settings: boolean;
+    show_bangumi_chinese_info: boolean;
     prefer_posting_to_nicolive: boolean;
     comment_speed_rate: number;
     comment_font_size: number;
@@ -324,6 +325,11 @@ export const ILocalClientSettingsDefault: ILocalClientSettings = {
     // 設定を同期する (Default: 同期しない) (同期無効)
     sync_settings: false,
 
+    // ***** 設定 → Bangumi 連携 *****
+
+    // Bangumi の中国語タイトル・あらすじを表示する (Default: オン)
+    show_bangumi_chinese_info: true,
+
     // ***** 設定 → ニコニコ実況 *****
 
     // 可能であればニコニコ実況にコメントする (Default: オン)
@@ -442,6 +448,7 @@ export const SYNCABLE_SETTINGS_KEYS: (keyof IClientSettings)[] = [
     'capture_filename_pattern',
     // capture_copy_to_clipboard: 同期無効
     // sync_settings: 同期無効
+    'show_bangumi_chinese_info',
     'prefer_posting_to_nicolive',
     'comment_speed_rate',
     'comment_font_size',

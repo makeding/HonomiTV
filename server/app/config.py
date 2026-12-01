@@ -118,6 +118,7 @@ class ClientSettings(BaseModel):
     capture_filename_pattern: str = 'Capture_%date%-%time%'
     # capture_copy_to_clipboard: 同期無効
     # sync_settings: 同期無効
+    show_bangumi_chinese_info: bool = True
     prefer_posting_to_nicolive: bool = True
     comment_speed_rate: Annotated[float, PositiveFloat] = 1.0
     comment_font_size: Annotated[int, PositiveInt] = 34

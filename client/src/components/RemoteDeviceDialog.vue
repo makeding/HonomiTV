@@ -56,91 +56,118 @@
 
             <template v-if="selectedDevice !== null">
                 <v-divider class="remote-device-menu__divider" />
-                <div class="remote-device-menu__now-playing">
-                    <button class="remote-device-menu__artwork" type="button" aria-label="N〇K除外モードを操作"
-                        :disabled="temporaryNHKHideFeedback === 'Waiting'" @click="onArtworkClick">
-                        <img v-if="selectedPlaybackState.artwork_url" :src="selectedPlaybackState.artwork_url" alt="" />
-                        <Icon v-else icon="fluent:tv-20-regular" width="22px" class="remote-device-menu__artwork-placeholder" />
-                    </button>
-                    <div class="remote-device-menu__media-info">
-                        <div class="remote-device-menu__section-title">
-                            {{ selectedPlaybackState.content_type === 'Idle' ? '待機中' : selectedPlaybackState.content_type === 'Live' ? 'ライブ再生中' : '録画番組を再生中' }}
-                        </div>
-                        <div v-if="selectedPlaybackState.title" class="remote-device-menu__media-title">
-                            {{ selectedPlaybackState.title }}
-                        </div>
-                        <div v-if="selectedPlaybackState.subtitle" class="remote-device-menu__media-subtitle">
-                            {{ selectedPlaybackState.subtitle }}
+                <div class="remote-device-menu__playback-stage">
+                    <div class="remote-device-menu__now-playing">
+                        <button class="remote-device-menu__artwork" type="button" aria-label="N〇K除外モードを操作"
+                            :disabled="temporaryNHKHideFeedback === 'Waiting'" @click="onArtworkClick">
+                            <img v-if="selectedPlaybackState.artwork_url && selectedPlaybackState.content_type !== 'Input'"
+                                :src="selectedPlaybackState.artwork_url" alt="" />
+                            <Icon v-else-if="selectedPlaybackState.content_type === 'Input'"
+                                icon="fluent:arrow-enter-20-regular" width="22px"
+                                class="remote-device-menu__artwork-placeholder remote-device-menu__artwork-placeholder--input" />
+                            <Icon v-else icon="fluent:tv-20-regular" width="22px" class="remote-device-menu__artwork-placeholder" />
+                        </button>
+                        <div class="remote-device-menu__media-info"
+                            :class="{'remote-device-menu__media-info--link': currentSeriesId !== null}"
+                            :role="currentSeriesId !== null ? 'button' : undefined"
+                            :tabindex="currentSeriesId !== null ? 0 : undefined"
+                            @click="onMediaInfoClick"
+                            @keydown.enter.prevent="onMediaInfoClick"
+                            @keydown.space.prevent="onMediaInfoClick">
+                            <div class="remote-device-menu__section-title">
+                                {{ nowPlayingSectionLabel }}
+                            </div>
+                            <div v-if="nowPlayingTitle" class="remote-device-menu__media-title">
+                                {{ nowPlayingTitle }}
+                            </div>
+                            <div v-if="nowPlayingSubtitle" class="remote-device-menu__media-subtitle">
+                                {{ nowPlayingSubtitle }}
+                            </div>
                         </div>
                     </div>
-                </div>
-                <div class="remote-device-menu__nhk-exclusion-feedback" :class="{'remote-device-menu__nhk-exclusion-feedback--filled': temporaryNHKHideFeedback !== 'Idle'}" aria-live="polite">
-                    <template v-if="temporaryNHKHideFeedback !== 'Idle'">
-                        <span>{{ temporaryNHKHideFeedbackMessage }}</span>
-                        <v-btn v-if="temporaryNHKHideCanRetry" size="x-small" variant="text" color="primary"
-                            @click="retryTemporaryNHKHide">
-                            {{ temporaryNHKHideFeedback === 'Unsupported' ? '状態を更新' : '再試行' }}
-                        </v-btn>
+                    <div class="remote-device-menu__nhk-exclusion-feedback" :class="{'remote-device-menu__nhk-exclusion-feedback--filled': temporaryNHKHideFeedback !== 'Idle'}" aria-live="polite">
+                        <template v-if="temporaryNHKHideFeedback !== 'Idle'">
+                            <span>{{ temporaryNHKHideFeedbackMessage }}</span>
+                            <v-btn v-if="temporaryNHKHideCanRetry" size="x-small" variant="text" color="primary"
+                                @click="retryTemporaryNHKHide">
+                                {{ temporaryNHKHideFeedback === 'Unsupported' ? '状態を更新' : '再試行' }}
+                            </v-btn>
+                        </template>
+                    </div>
+                    <template v-if="isMediaPlaybackActive">
+                        <div v-if="isSeekBarAvailable" class="remote-device-menu__seek-bar" :style="{'--remote-cm-track': cmTrackGradient}">
+                            <v-slider :model-value="seekBarPositionSeconds" :min="0" :max="totalDurationSeconds" :step="1"
+                                color="primary" hide-details density="compact" aria-label="再生位置"
+                                @start="onSeekBarScrubStart" @update:model-value="onSeekBarScrubUpdate" @end="onSeekBarScrubEnd" />
+                            <div class="remote-device-menu__seek-bar-times">
+                                <span>{{ formatPlaybackTime(seekBarPositionSeconds) }}</span>
+                                <span>{{ selectedPlaybackState.is_chase_playback === true ? '録画中' : formatPlaybackTime(totalDurationSeconds) }}</span>
+                            </div>
+                        </div>
+                        <div class="remote-device-menu__controls">
+                            <v-btn icon size="small" variant="text" :disabled="canSeek === false || hasChapters === false"
+                                aria-label="前のチャプターへ" @click="sendControl({type: 'SkipChapter', direction: 'Previous'})">
+                                <Icon icon="fluent:previous-20-filled" width="20px" />
+                            </v-btn>
+                            <v-btn icon size="small" variant="text" :disabled="canSeek === false" aria-label="10秒戻る"
+                                @click="sendControl({type: 'SeekRelative', delta_seconds: -10})">
+                                <Icon icon="fluent:arrow-counterclockwise-20-regular" width="22px" />
+                            </v-btn>
+                            <v-btn icon size="small" variant="text" :aria-label="selectedPlaybackState.is_playing ? '一時停止' : '再生'"
+                                @click="sendControl({type: selectedPlaybackState.is_playing ? 'Pause' : 'Play'})">
+                                <Icon :icon="selectedPlaybackState.is_playing ? 'fluent:pause-20-filled' : 'fluent:play-20-filled'" width="24px" />
+                            </v-btn>
+                            <v-btn icon size="small" variant="text" :disabled="canSeek === false" aria-label="10秒進む"
+                                @click="sendControl({type: 'SeekRelative', delta_seconds: 10})">
+                                <Icon icon="fluent:arrow-clockwise-20-regular" width="22px" />
+                            </v-btn>
+                            <v-btn icon size="small" variant="text" :disabled="canSeek === false || hasChapters === false"
+                                aria-label="次のチャプターへ" @click="sendControl({type: 'SkipChapter', direction: 'Next'})">
+                                <Icon icon="fluent:next-20-filled" width="20px" />
+                            </v-btn>
+                            <v-btn icon size="small" variant="text" aria-label="停止" @click="sendControl({type: 'Stop'})">
+                                <Icon icon="fluent:stop-20-filled" width="22px" />
+                            </v-btn>
+                        </div>
+                        <div class="remote-device-menu__cm-skip" :class="{'remote-device-menu__cm-skip--disabled': cmSkipMode === null}">
+                            <div class="remote-device-menu__cm-skip-bar">
+                                <button type="button" class="remote-device-menu__cm-skip-toggle"
+                                    :disabled="cmSkipMode === null"
+                                    :aria-expanded="cmSkipMode !== null && isCMSkipExpanded"
+                                    @click="toggleCMSkipExpanded">
+                                    <span class="remote-device-menu__cm-skip-toggle-left">
+                                        <span>CM スキップ</span>
+                                        <span v-if="cmSkipModeLabel" class="remote-device-menu__cm-skip-badge">
+                                            {{ cmSkipModeLabel }}
+                                        </span>
+                                    </span>
+                                    <Icon icon="fluent:chevron-down-20-regular" width="16px"
+                                        class="remote-device-menu__cm-skip-chevron"
+                                        :class="{'remote-device-menu__cm-skip-chevron--expanded': cmSkipMode !== null && isCMSkipExpanded}" />
+                                </button>
+                                <v-btn size="small" variant="tonal" color="primary" class="remote-device-menu__cm-skip-action"
+                                    :disabled="cmSkipMode === null || currentCMSection === null"
+                                    @click="sendControl({type: 'SkipCM'})">
+                                    本編へ
+                                </v-btn>
+                            </div>
+                            <v-expand-transition>
+                                <div v-show="cmSkipMode !== null && isCMSkipExpanded" class="remote-device-menu__cm-skip-panel">
+                                    <v-btn-toggle :model-value="cmSkipMode" density="compact" variant="outlined" divided
+                                        color="primary" mandatory class="remote-device-menu__cm-skip-modes"
+                                        @update:model-value="onCMSkipModeSelect">
+                                        <v-btn v-for="item in CM_SKIP_MODE_LABELS" :key="item.mode" :value="item.mode" size="small">
+                                            {{ item.label }}
+                                        </v-btn>
+                                    </v-btn-toggle>
+                                    <div v-if="hasChapters === false" class="remote-device-menu__hint">
+                                        この録画には CM 区間の判定結果がありません。
+                                    </div>
+                                </div>
+                            </v-expand-transition>
+                        </div>
                     </template>
                 </div>
-                <template v-if="selectedPlaybackState.content_type !== 'Idle'">
-                <div v-if="isSeekBarAvailable" class="remote-device-menu__seek-bar" :style="{'--remote-cm-track': cmTrackGradient}">
-                    <v-slider :model-value="seekBarPositionSeconds" :min="0" :max="totalDurationSeconds" :step="1"
-                        color="primary" hide-details density="compact" aria-label="再生位置"
-                        @start="onSeekBarScrubStart" @update:model-value="onSeekBarScrubUpdate" @end="onSeekBarScrubEnd" />
-                    <div class="remote-device-menu__seek-bar-times">
-                        <span>{{ formatPlaybackTime(seekBarPositionSeconds) }}</span>
-                        <span>{{ selectedPlaybackState.is_chase_playback === true ? '録画中' : formatPlaybackTime(totalDurationSeconds) }}</span>
-                    </div>
-                </div>
-                <div class="remote-device-menu__controls">
-                    <v-btn icon size="small" variant="text" :disabled="canSeek === false || hasChapters === false"
-                        aria-label="前のチャプターへ" @click="sendControl({type: 'SkipChapter', direction: 'Previous'})">
-                        <Icon icon="fluent:previous-20-filled" width="20px" />
-                    </v-btn>
-                    <v-btn icon size="small" variant="text" :disabled="canSeek === false" aria-label="10秒戻る"
-                        @click="sendControl({type: 'SeekRelative', delta_seconds: -10})">
-                        <Icon icon="fluent:arrow-counterclockwise-20-regular" width="22px" />
-                    </v-btn>
-                    <v-btn icon size="small" variant="text" :aria-label="selectedPlaybackState.is_playing ? '一時停止' : '再生'"
-                        @click="sendControl({type: selectedPlaybackState.is_playing ? 'Pause' : 'Play'})">
-                        <Icon :icon="selectedPlaybackState.is_playing ? 'fluent:pause-20-filled' : 'fluent:play-20-filled'" width="24px" />
-                    </v-btn>
-                    <v-btn icon size="small" variant="text" :disabled="canSeek === false" aria-label="10秒進む"
-                        @click="sendControl({type: 'SeekRelative', delta_seconds: 10})">
-                        <Icon icon="fluent:arrow-clockwise-20-regular" width="22px" />
-                    </v-btn>
-                    <v-btn icon size="small" variant="text" :disabled="canSeek === false || hasChapters === false"
-                        aria-label="次のチャプターへ" @click="sendControl({type: 'SkipChapter', direction: 'Next'})">
-                        <Icon icon="fluent:next-20-filled" width="20px" />
-                    </v-btn>
-                    <v-btn icon size="small" variant="text" aria-label="停止" @click="sendControl({type: 'Stop'})">
-                        <Icon icon="fluent:stop-20-filled" width="22px" />
-                    </v-btn>
-                </div>
-                <div v-if="canSeek === false" class="remote-device-menu__hint remote-device-menu__hint--embedded">
-                    このテレビは再生位置の移動に対応していません。
-                </div>
-                <div v-if="cmSkipMode !== null" class="remote-device-menu__cm-skip">
-                    <div class="remote-device-menu__section-title">CM スキップ</div>
-                    <div class="remote-device-menu__cm-skip-row">
-                        <v-btn-toggle :model-value="cmSkipMode" density="compact" variant="outlined" divided
-                            color="primary" mandatory class="remote-device-menu__cm-skip-modes"
-                            @update:model-value="onCMSkipModeSelect">
-                            <v-btn v-for="item in CM_SKIP_MODE_LABELS" :key="item.mode" :value="item.mode" size="small">
-                                {{ item.label }}
-                            </v-btn>
-                        </v-btn-toggle>
-                        <v-btn size="small" variant="tonal" color="primary" :disabled="currentCMSection === null"
-                            @click="sendControl({type: 'SkipCM'})">
-                            本編へ
-                        </v-btn>
-                    </div>
-                    <div v-if="hasChapters === false" class="remote-device-menu__hint">
-                        この録画には CM 区間の判定結果がありません。
-                    </div>
-                </div>
-                </template>
             </template>
 
             <template v-if="selectedDevice !== null">
@@ -148,22 +175,26 @@
                 <div class="remote-device-menu__volume">
                     <div class="remote-device-menu__volume-row">
                         <span class="remote-device-menu__volume-label">音量</span>
-                        <div class="remote-device-menu__volume-controls">
+                        <div class="remote-device-menu__volume-groups">
                             <v-btn icon size="small" density="comfortable" variant="text"
-                                :disabled="selectedPlaybackState.can_adjust_volume === false" aria-label="音量を下げる"
-                                @click="sendControl({type: 'VolumeDown'})">
-                                <Icon icon="fluent:speaker-1-20-filled" width="20px" />
-                            </v-btn>
-                            <v-btn icon size="small" density="comfortable" variant="text"
+                                class="remote-device-menu__volume-mute"
                                 :disabled="selectedPlaybackState.can_adjust_volume === false" aria-label="ミュートを切り替える"
                                 @click="sendControl({type: 'VolumeMute'})">
-                                <Icon icon="fluent:speaker-mute-20-filled" width="20px" />
+                                <Icon icon="fluent:speaker-mute-20-filled" width="19px" />
                             </v-btn>
-                            <v-btn icon size="small" density="comfortable" variant="text"
-                                :disabled="selectedPlaybackState.can_adjust_volume === false" aria-label="音量を上げる"
-                                @click="sendControl({type: 'VolumeUp'})">
-                                <Icon icon="fluent:speaker-2-20-filled" width="20px" />
-                            </v-btn>
+                            <div class="remote-device-menu__volume-stepper">
+                                <v-btn icon size="small" density="comfortable" variant="text"
+                                    :disabled="selectedPlaybackState.can_adjust_volume === false" aria-label="音量を下げる"
+                                    @click="sendControl({type: 'VolumeDown'})">
+                                    <Icon icon="fluent:subtract-20-filled" width="17px" />
+                                </v-btn>
+                                <span class="remote-device-menu__volume-divider" aria-hidden="true" />
+                                <v-btn icon size="small" density="comfortable" variant="text"
+                                    :disabled="selectedPlaybackState.can_adjust_volume === false" aria-label="音量を上げる"
+                                    @click="sendControl({type: 'VolumeUp'})">
+                                    <Icon icon="fluent:add-20-filled" width="17px" />
+                                </v-btn>
+                            </div>
                         </div>
                     </div>
                     <div v-if="selectedPlaybackState.can_adjust_volume === false" class="remote-device-menu__volume-unavailable">
@@ -201,19 +232,38 @@
                                                 'remote-device-menu__source-tile--selected': source.selected,
                                                 'remote-device-menu__source-tile--connected': source.connection_state === 'Connected',
                                                 'remote-device-menu__source-tile--disconnected': source.connection_state === 'Disconnected',
+                                                'remote-device-menu__source-tile--full-row': isKomorebiFullRowSource(source),
                                             }"
                                             :disabled="!source.selectable || sourcePending"
                                             :aria-pressed="source.selected"
                                             @click="selectSource(source.id)">
-                                            <div class="remote-device-menu__source-tile-header">
-                                                <span class="remote-device-menu__source-tile-label">{{ source.label }}</span>
-                                                <Icon v-if="source.selected" icon="fluent:checkmark-16-filled" width="14px"
-                                                    class="remote-device-menu__source-tile-check" />
-                                                <span v-else class="remote-device-menu__source-tile-dot" aria-hidden="true" />
-                                            </div>
-                                            <div class="remote-device-menu__source-tile-state">
-                                                {{ inputConnectionLabel(source.connection_state) }}
-                                            </div>
+                                            <template v-if="isKomorebiFullRowSource(source)">
+                                                <span class="remote-device-menu__source-tile-inline-left">
+                                                    <Icon icon="fluent:tv-20-regular" width="16px" class="remote-device-menu__source-tile-app-icon" />
+                                                    <span class="remote-device-menu__source-tile-label">{{ source.label }}</span>
+                                                </span>
+                                                <span class="remote-device-menu__source-tile-inline-right">
+                                                    <span class="remote-device-menu__source-tile-state">{{ sourceStateLabel(source) }}</span>
+                                                    <Icon v-if="source.selected" icon="fluent:checkmark-16-filled" width="14px"
+                                                        class="remote-device-menu__source-tile-check" />
+                                                    <span v-else class="remote-device-menu__source-tile-dot" aria-hidden="true" />
+                                                </span>
+                                            </template>
+                                            <template v-else>
+                                                <div class="remote-device-menu__source-tile-header">
+                                                    <span class="remote-device-menu__source-tile-label-wrap">
+                                                        <Icon v-if="isKomorebiSelfSource(source)" icon="fluent:tv-20-regular" width="15px"
+                                                            class="remote-device-menu__source-tile-app-icon" />
+                                                        <span class="remote-device-menu__source-tile-label">{{ source.label }}</span>
+                                                    </span>
+                                                    <Icon v-if="source.selected" icon="fluent:checkmark-16-filled" width="14px"
+                                                        class="remote-device-menu__source-tile-check" />
+                                                    <span v-else class="remote-device-menu__source-tile-dot" aria-hidden="true" />
+                                                </div>
+                                                <div class="remote-device-menu__source-tile-state">
+                                                    {{ sourceStateLabel(source) }}
+                                                </div>
+                                            </template>
                                         </button>
                                         <div v-if="selectedPlaybackState.input_signal?.source_id === source.id"
                                             class="remote-device-menu__source-signal">
@@ -257,7 +307,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import RemoteControl, {
+    KOMOREBI_SELF_SOURCE_ID,
     type IRemoteDevice,
+    type IRemoteInputSource,
     type IRemotePlaybackState,
     type RemoteCMSkipMode,
     type RemoteCommand,
@@ -273,6 +325,7 @@ import {
     TemporaryNHKHideGesture,
     type TemporaryNHKHideFeedback,
 } from '@/services/RemoteNHKExclusion';
+import Series from '@/services/Series';
 import useSettingsStore from '@/stores/SettingsStore';
 
 // 再生位置を補間するための更新間隔。テレビ側の State 送信は 5 秒周期なので、
@@ -284,6 +337,8 @@ const PENDING_SEEK_TIMEOUT_MS = 5000;
 // TS のキーフレーム単位でしか着地できないため、完全一致では待ち続けてしまう
 const PENDING_SEEK_SETTLED_TOLERANCE_SECONDS = 5;
 const TEMPORARY_NHK_HIDE_ACKNOWLEDGEMENT_TIMEOUT_MS = 10_000;
+// アートワークは 5 連タップで N〇K 除外モードを起動するため、単押しでのシリーズ遷移は短い待機を挟んで競合を避ける
+const ARTWORK_SINGLE_TAP_NAVIGATION_DELAY_MS = 320;
 
 function inputConnectionLabel(state: string): string {
     switch (state) {
@@ -305,6 +360,7 @@ const route = useRoute();
 const router = useRouter();
 const isOpen = ref(false);
 const isLoading = ref(false);
+const isCMSkipExpanded = ref(false);
 const isInputSourcesExpanded = ref(false);
 const sourcePending = ref(false);
 const sourceFeedback = ref('');
@@ -338,6 +394,77 @@ const canSelectSource = computed(() =>
     inputSources.value.length > 0,
 );
 const selectedInputSource = computed(() => inputSources.value.find((source) => source.selected) ?? null);
+const externalInputSourceCount = computed(() =>
+    inputSources.value.filter((source) => !isKomorebiSelfSource(source)).length,
+);
+
+function isKomorebiSelfSource(source: IRemoteInputSource): boolean {
+    return source.type === 'App' || source.id === KOMOREBI_SELF_SOURCE_ID;
+}
+
+function isKomorebiFullRowSource(source: IRemoteInputSource): boolean {
+    return isKomorebiSelfSource(source) && externalInputSourceCount.value % 2 === 0;
+}
+
+function sourceStateLabel(source: IRemoteInputSource): string {
+    if (!isKomorebiSelfSource(source)) return inputConnectionLabel(source.connection_state);
+    if (!source.selected) return '戻る';
+    switch (selectedPlaybackState.value.content_type) {
+        case 'Live': return 'ライブ再生中';
+        case 'Recorded': return '録画再生中';
+        default: return '表示中';
+    }
+}
+
+function inputSignalSummary(signal: IRemotePlaybackState['input_signal']): string {
+    if (signal === undefined) return '';
+    switch (signal.status) {
+        case 'Available': return '映像信号を受信中';
+        case 'Loading': return '信号を検出しています…';
+        case 'NoSignal':
+        case 'Unavailable': return '信号がありません';
+        case 'Error': return '入力の接続エラー';
+        default: return signal.status;
+    }
+}
+
+const isMediaPlaybackActive = computed(() =>
+    selectedPlaybackState.value.content_type === 'Live' ||
+    selectedPlaybackState.value.content_type === 'Recorded',
+);
+
+const nowPlayingSectionLabel = computed(() => {
+    switch (selectedPlaybackState.value.content_type) {
+        case 'Idle': return '待機中';
+        case 'Input': return '外部入力を表示中';
+        case 'Live': return 'ライブ再生中';
+        default: return '録画番組を再生中';
+    }
+});
+
+const nowPlayingTitle = computed(() => {
+    if (selectedPlaybackState.value.title) return selectedPlaybackState.value.title;
+    if (selectedPlaybackState.value.content_type === 'Input') return selectedInputSource.value?.label ?? '';
+    return '';
+});
+
+const nowPlayingSubtitle = computed(() => {
+    if (selectedPlaybackState.value.content_type === 'Input') {
+        return inputSignalSummary(selectedPlaybackState.value.input_signal);
+    }
+    return selectedPlaybackState.value.subtitle ?? '';
+});
+
+const cmSkipModeLabel = computed(() => {
+    const mode = cmSkipMode.value;
+    if (mode === null) return '';
+    return CM_SKIP_MODE_LABELS.find((item) => item.mode === mode)?.label ?? '';
+});
+
+function toggleCMSkipExpanded(): void {
+    if (cmSkipMode.value === null) return;
+    isCMSkipExpanded.value = !isCMSkipExpanded.value;
+}
 
 function resetSourceSelection(): void {
     if (sourceTimeout !== null) {
@@ -348,6 +475,7 @@ function resetSourceSelection(): void {
     sourcePending.value = false;
     sourceFeedback.value = '';
     sourceFeedbackIsError.value = false;
+    isCMSkipExpanded.value = false;
     isInputSourcesExpanded.value = false;
 }
 
@@ -530,6 +658,41 @@ function onCMSkipModeSelect(mode: RemoteCMSkipMode | null | undefined): void {
     void sendControl({type: 'SetCMSkipMode', mode});
 }
 
+const currentSeriesId = computed(() => selectedPlaybackState.value.series_id ?? null);
+const isSeriesNavigationInProgress = ref(false);
+let artworkSingleTapTimer: number | null = null;
+
+function clearArtworkSingleTapTimer(): void {
+    if (artworkSingleTapTimer !== null) {
+        window.clearTimeout(artworkSingleTapTimer);
+        artworkSingleTapTimer = null;
+    }
+}
+
+async function navigateToCurrentSeries(): Promise<void> {
+    const seriesId = currentSeriesId.value;
+    if (seriesId === null || isSeriesNavigationInProgress.value === true) return;
+    isSeriesNavigationInProgress.value = true;
+    try {
+        const onAirResponse = await Series.fetchOnAirSeriesList();
+        const currentSeason = onAirResponse?.seasons.find(
+            (season) => season.season_id === onAirResponse.current_season_id,
+        );
+        const isCurrentSeasonSeries = currentSeason?.series_list.some((item) => item.id === seriesId) === true;
+        const targetPath = isCurrentSeasonSeries ? `/series/on-air/${seriesId}` : `/series/${seriesId}`;
+        await router.push(targetPath);
+        if (isPinned.value === false) isOpen.value = false;
+    } finally {
+        isSeriesNavigationInProgress.value = false;
+    }
+}
+
+function onMediaInfoClick(): void {
+    if (currentSeriesId.value === null) return;
+    clearArtworkSingleTapTimer();
+    void navigateToCurrentSeries();
+}
+
 function clearTemporaryNHKHideAcknowledgementTimer(): void {
     if (temporaryNHKHideAcknowledgementTimer !== null) {
         window.clearTimeout(temporaryNHKHideAcknowledgementTimer);
@@ -538,6 +701,7 @@ function clearTemporaryNHKHideAcknowledgementTimer(): void {
 }
 
 function resetTemporaryNHKHide(): void {
+    clearArtworkSingleTapTimer();
     temporaryNHKHideRequestSequence += 1;
     temporaryNHKHideGesture.reset();
     temporaryNHKHideAcknowledgement.reset();
@@ -589,8 +753,17 @@ async function requestTemporaryNHKHide(): Promise<void> {
 }
 
 function onArtworkClick(): void {
+    clearArtworkSingleTapTimer();
     if (temporaryNHKHideGesture.registerTap(window.performance.now())) {
         void requestTemporaryNHKHide();
+        return;
+    }
+    if (currentSeriesId.value !== null && temporaryNHKHideGesture.count === 1) {
+        artworkSingleTapTimer = window.setTimeout(() => {
+            artworkSingleTapTimer = null;
+            temporaryNHKHideGesture.reset();
+            void navigateToCurrentSeries();
+        }, ARTWORK_SINGLE_TAP_NAVIGATION_DELAY_MS);
     }
 }
 
@@ -864,11 +1037,19 @@ watch(remoteDeviceMenuOpenRequest, () => {
         font-size: 12px;
     }
 
+    &__playback-stage {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        min-height: 68px;
+    }
+
     &__now-playing {
         display: flex;
         gap: 12px;
         align-items: center;
-        padding: 4px 10px 8px;
+        min-height: 64px;
+        padding: 4px 10px 6px;
     }
 
     &__artwork {
@@ -904,10 +1085,30 @@ watch(remoteDeviceMenuOpenRequest, () => {
 
     &__artwork-placeholder {
         color: rgb(var(--v-theme-text-darken-2));
+
+        &--input {
+            color: rgb(var(--v-theme-primary));
+        }
     }
 
     &__media-info {
         min-width: 0;
+        flex: 1 1 auto;
+
+        &--link {
+            border-radius: 6px;
+            cursor: pointer;
+            transition: opacity 0.15s ease;
+
+            &:hover {
+                opacity: 0.85;
+            }
+
+            &:focus-visible {
+                outline: 2px solid rgb(var(--v-theme-primary));
+                outline-offset: 2px;
+            }
+        }
     }
 
     &__nhk-exclusion-feedback {
@@ -979,17 +1180,91 @@ watch(remoteDeviceMenuOpenRequest, () => {
     }
 
     &__cm-skip {
-        padding: 2px 10px 8px;
+        padding: 2px 6px 4px;
+
+        &--disabled {
+            opacity: 0.48;
+        }
     }
 
-    &__cm-skip-row {
+    &__cm-skip-bar {
         display: flex;
         gap: 8px;
         align-items: center;
         justify-content: space-between;
+        min-height: 36px;
+    }
+
+    &__cm-skip-toggle {
+        display: flex;
+        flex: 1 1 auto;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        min-width: 0;
+        min-height: 32px;
+        padding: 4px 6px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: rgb(var(--v-theme-text-darken-1));
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+
+        &:hover:not(:disabled) {
+            background: rgba(var(--v-theme-text), 0.06);
+        }
+
+        &:disabled {
+            cursor: default;
+        }
+
+        &:focus-visible {
+            outline: 2px solid rgb(var(--v-theme-primary));
+            outline-offset: -2px;
+        }
+    }
+
+    &__cm-skip-toggle-left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+    }
+
+    &__cm-skip-badge {
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: rgb(var(--v-theme-background-lighten-2));
+        color: rgb(var(--v-theme-text));
+        font-size: 11px;
+        font-weight: 500;
+    }
+
+    &__cm-skip-chevron {
+        flex-shrink: 0;
+        color: rgb(var(--v-theme-text-darken-2));
+        transition: transform 0.2s ease;
+
+        &--expanded {
+            transform: rotate(180deg);
+        }
+    }
+
+    &__cm-skip-action {
+        flex-shrink: 0;
+    }
+
+    &__cm-skip-panel {
+        padding: 6px 4px 2px;
     }
 
     &__cm-skip-modes {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        width: 100%;
         height: 30px;
     }
 
@@ -997,11 +1272,6 @@ watch(remoteDeviceMenuOpenRequest, () => {
         margin-top: 6px;
         color: rgb(var(--v-theme-text-darken-1));
         font-size: 11px;
-        // 操作ボタンや CM スキップの行の直後に置くこともある
-        &--embedded {
-            margin-top: 0;
-            padding: 0 10px 6px;
-        }
     }
 
     &__volume {
@@ -1013,6 +1283,7 @@ watch(remoteDeviceMenuOpenRequest, () => {
         align-items: center;
         justify-content: space-between;
         gap: 12px;
+        min-height: 36px;
         padding: 2px 10px;
     }
 
@@ -1022,13 +1293,31 @@ watch(remoteDeviceMenuOpenRequest, () => {
         font-weight: 500;
     }
 
-    &__volume-controls {
+    &__volume-groups {
         display: flex;
         align-items: center;
-        gap: 2px;
-        padding: 2px;
+        gap: 8px;
+    }
+
+    &__volume-mute {
+        border: 1px solid rgb(var(--v-theme-background-lighten-2));
+        border-radius: 8px !important;
+        background: rgb(var(--v-theme-background));
+    }
+
+    &__volume-stepper {
+        display: flex;
+        align-items: center;
+        border: 1px solid rgb(var(--v-theme-background-lighten-2));
         border-radius: 8px;
         background: rgb(var(--v-theme-background));
+        overflow: hidden;
+    }
+
+    &__volume-divider {
+        width: 1px;
+        height: 16px;
+        background: rgb(var(--v-theme-background-lighten-2));
     }
 
     &__volume-unavailable {
@@ -1123,8 +1412,10 @@ watch(remoteDeviceMenuOpenRequest, () => {
         display: flex;
         flex-direction: column;
         align-items: flex-start;
+        justify-content: center;
         gap: 3px;
         width: 100%;
+        min-height: 52px;
         padding: 8px 10px;
         border: 1px solid transparent;
         border-radius: 8px;
@@ -1133,6 +1424,16 @@ watch(remoteDeviceMenuOpenRequest, () => {
         text-align: left;
         cursor: pointer;
         transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+
+        &--full-row {
+            grid-column: 1 / -1;
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            min-height: 44px;
+            padding: 8px 12px;
+        }
 
         &:hover:not(:disabled) {
             background: rgb(var(--v-theme-background-lighten-3));
@@ -1159,6 +1460,29 @@ watch(remoteDeviceMenuOpenRequest, () => {
             &:hover:not(:disabled) {
                 background: rgba(var(--v-theme-primary), 0.24);
             }
+        }
+    }
+
+    &__source-tile-inline-left,
+    &__source-tile-inline-right,
+    &__source-tile-label-wrap {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+    }
+
+    &__source-tile-inline-right {
+        flex-shrink: 0;
+        gap: 8px;
+    }
+
+    &__source-tile-app-icon {
+        flex-shrink: 0;
+        color: rgb(var(--v-theme-text-darken-1));
+
+        .remote-device-menu__source-tile--selected & {
+            color: rgb(var(--v-theme-primary));
         }
     }
 

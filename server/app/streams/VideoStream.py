@@ -1146,63 +1146,7 @@ class VideoStream:
                 async with self._video_encoding_task_lock:
                     # ロック待ちの間に他のリクエストがすでにエンコードを開始している可能性があるため再確認する
                     if segment.encode_status == 'Pending':
-                        # シークでは旧エンコーダーが同じ録画ファイルを読み続けていると、未キャッシュ区間の探索と I/O が競合する
-                        ## そのため source position 解決より前に旧タスクへキャンセルを投げ、探索が録画ファイルを読みやすい状態へ寄せる
-                        if self._video_encoding_task_ref is not None:
-                            await self.__cancelVideoEncodingTask(should_wait_for_runner = False)
-                            logging.info(
-                                f'{self.log_prefix}[Segment {segment_sequence}] '
-                                f'Previous Encoding Task Canceled before source position resolution.'
-                            )
-
-                        # このセグメントからエンコーダーを起動するため、入力ソース上の開始位置を先に確定する
-                        await self.resolveSegmentSourcePosition(segment_sequence)
-                        encoding_start_sequence = segment_sequence
-
-                        # QSVEncC では MPEG-TS の入力 DTS が 33bit ラップ直前にある状態で起動すると、
-                        ## `check_pts()` が後続フレームの時刻を逆行扱いして小刻みな PTS 補正を入れてしまい、結果盛大に音ズレする既知の問題がある
-                        ## 同一ファイルでも FFmpeg / NVEncC では正常な間隔でエンコードできているため、QSVEncC のみ少し手前から連続エンコードする
-                        ## 映像ストリーム構成が途中で変わる録画は VideoEncodingTask 側で FFmpeg に固定されるため、この QSVEncC 専用の回避策は適用不要
-                        if (
-                            Config().general.encoder == 'QSVEncC' and
-                            self.recorded_program.recorded_video.container_format == 'MPEG-TS' and
-                            self.recorded_program.recorded_video.has_video_stream_changes is False
-                        ):
-                            wrap_avoidance_ticks = self.DTS_WRAP_AVOIDANCE_SECONDS * ts.HZ
-                            backtrack_iterations = 0
-                            while encoding_start_sequence > 0:
-                                backtrack_iterations += 1
-                                if backtrack_iterations > self.DTS_WRAP_AVOIDANCE_MAX_BACKTRACK_SEGMENTS:
-                                    logging.warning(
-                                        f'{self.log_prefix}[Segment {segment_sequence}] '
-                                        f'QSVEncC DTS wrap avoidance reached the backtrack limit. '
-                                        f'[encoding_start_sequence: {encoding_start_sequence}]'
-                                    )
-                                    break
-                                encoding_start_segment = self._segments[encoding_start_sequence]
-                                if encoding_start_segment.source_start_dts is None:
-                                    await self.resolveSegmentSourcePosition(encoding_start_sequence)
-                                    encoding_start_segment = self._segments[encoding_start_sequence]
-                                assert encoding_start_segment.source_start_dts is not None
-                                distance_to_wrap = ts.PCR_CYCLE - (encoding_start_segment.source_start_dts % ts.PCR_CYCLE)
-                                if distance_to_wrap > wrap_avoidance_ticks:
-                                    break
-                                encoding_start_sequence -= 1
-
-                            if encoding_start_sequence != segment_sequence:
-                                logging.info(
-                                    f'{self.log_prefix}[Segment {segment_sequence}] '
-                                    f'QSVEncC start adjusted to Segment {encoding_start_sequence} to avoid DTS wrap.',
-                                )
-
-                        # 新しいエンコードタスクのインスタンスを初期化
-                        ## エンコードタスクは基本使い回せないので、再度新しく初期化する
-                        self._video_encoding_task = VideoEncodingTask(self)
-
-                        # 新しいエンコードタスクを開始
-                        self._video_encoding_task_ref = asyncio.create_task(self._video_encoding_task.run(encoding_start_sequence))
-                        self.__registerVideoEncodingTaskRef(self._video_encoding_task_ref)
-                        logging.info(f'{self.log_prefix}[Segment {encoding_start_sequence}] New Encoding Task Started.')
+                        await self.__startVideoEncodingTask(segment_sequence)
 
             # seek / destroy 中の Future 交換と異なり、空データの正常完了はエンコーダー失敗として応答へ伝える。
             segment_future = segment.encoded_segment_ts_future
@@ -1210,7 +1154,37 @@ class VideoStream:
             if len(encoded_segment_ts) == 0:
                 if self._is_destroyed is True or segment.encoded_segment_ts_future is not segment_future:
                     return None
-                raise RuntimeError(f'Encoded segment is empty. [sequence: {segment_sequence}]')
+
+                # 直接シークしたセグメント先頭でエンコーダーが空データを返した場合、
+                # 1つ前の同一ソース・非ギャップセグメントから連続エンコードすると復旧できるケースがある
+                prev_sequence = segment_sequence - 1
+                if (
+                    prev_sequence >= 0 and
+                    self._segments[prev_sequence].is_gap is False and
+                    self._segments[prev_sequence].source_recorded_program_id == segment.source_recorded_program_id
+                ):
+                    async with self._video_encoding_task_lock:
+                        if self._is_destroyed is True:
+                            return None
+                        if segment.encoded_segment_ts_future is segment_future:
+                            logging.warning(
+                                f'{self.log_prefix}[Segment {segment_sequence}] '
+                                f'Encoded segment was empty when starting here. '
+                                f'Retrying encoding from previous Segment {prev_sequence}.'
+                            )
+                            await segment.resetState()
+                            await self.__startVideoEncodingTask(prev_sequence)
+                        segment_future = segment.encoded_segment_ts_future
+
+                    encoded_segment_ts = await asyncio.shield(segment_future)
+                    if len(encoded_segment_ts) == 0:
+                        if self._is_destroyed is True or segment.encoded_segment_ts_future is not segment_future:
+                            return None
+                        await segment.resetState()
+                        raise RuntimeError(f'Encoded segment is empty. [sequence: {segment_sequence}]')
+                else:
+                    await segment.resetState()
+                    raise RuntimeError(f'Encoded segment is empty. [sequence: {segment_sequence}]')
 
             # 副音声は同じ生成結果を共有し、HTTP 応答直前だけ単一音声の TS に整形する。
             result_segment_ts = encoded_segment_ts
@@ -1231,6 +1205,73 @@ class VideoStream:
             # 並行リクエスト数をデクリメント
             self._active_segment_requests -= 1
             logging.info(f'{self.log_prefix}[Segment {segment_sequence}] Request completed. Active requests: {self._active_segment_requests}')
+
+
+    async def __startVideoEncodingTask(self, segment_sequence: int) -> None:
+        """
+        指定セグメントからエンコードタスクを開始する (_video_encoding_task_lock 保持中に呼び出す)
+
+        Args:
+            segment_sequence (int): 開始対象セグメントのシーケンス番号
+        """
+
+        # シークでは旧エンコーダーが同じ録画ファイルを読み続けていると、未キャッシュ区間の探索と I/O が競合する
+        ## そのため source position 解決より前に旧タスクへキャンセルを投げ、探索が録画ファイルを読みやすい状態へ寄せる
+        if self._video_encoding_task_ref is not None:
+            await self.__cancelVideoEncodingTask(should_wait_for_runner = False)
+            logging.info(
+                f'{self.log_prefix}[Segment {segment_sequence}] '
+                f'Previous Encoding Task Canceled before source position resolution.'
+            )
+
+        # このセグメントからエンコーダーを起動するため、入力ソース上の開始位置を先に確定する
+        await self.resolveSegmentSourcePosition(segment_sequence)
+        encoding_start_sequence = segment_sequence
+
+        # QSVEncC では MPEG-TS の入力 DTS が 33bit ラップ直前にある状態で起動すると、
+        ## `check_pts()` が後続フレームの時刻を逆行扱いして小刻みな PTS 補正を入れてしまい、結果盛大に音ズレする既知の問題がある
+        ## 同一ファイルでも FFmpeg / NVEncC では正常な間隔でエンコードできているため、QSVEncC のみ少し手前から連続エンコードする
+        ## 映像ストリーム構成が途中で変わる録画は VideoEncodingTask 側で FFmpeg に固定されるため、この QSVEncC 専用の回避策は適用不要
+        if (
+            Config().general.encoder == 'QSVEncC' and
+            self.recorded_program.recorded_video.container_format == 'MPEG-TS' and
+            self.recorded_program.recorded_video.has_video_stream_changes is False
+        ):
+            wrap_avoidance_ticks = self.DTS_WRAP_AVOIDANCE_SECONDS * ts.HZ
+            backtrack_iterations = 0
+            while encoding_start_sequence > 0:
+                backtrack_iterations += 1
+                if backtrack_iterations > self.DTS_WRAP_AVOIDANCE_MAX_BACKTRACK_SEGMENTS:
+                    logging.warning(
+                        f'{self.log_prefix}[Segment {segment_sequence}] '
+                        f'QSVEncC DTS wrap avoidance reached the backtrack limit. '
+                        f'[encoding_start_sequence: {encoding_start_sequence}]'
+                    )
+                    break
+                encoding_start_segment = self._segments[encoding_start_sequence]
+                if encoding_start_segment.source_start_dts is None:
+                    await self.resolveSegmentSourcePosition(encoding_start_sequence)
+                    encoding_start_segment = self._segments[encoding_start_sequence]
+                assert encoding_start_segment.source_start_dts is not None
+                distance_to_wrap = ts.PCR_CYCLE - (encoding_start_segment.source_start_dts % ts.PCR_CYCLE)
+                if distance_to_wrap > wrap_avoidance_ticks:
+                    break
+                encoding_start_sequence -= 1
+
+            if encoding_start_sequence != segment_sequence:
+                logging.info(
+                    f'{self.log_prefix}[Segment {segment_sequence}] '
+                    f'QSVEncC start adjusted to Segment {encoding_start_sequence} to avoid DTS wrap.',
+                )
+
+        # 新しいエンコードタスクのインスタンスを初期化
+        ## エンコードタスクは基本使い回せないので、再度新しく初期化する
+        self._video_encoding_task = VideoEncodingTask(self)
+
+        # 新しいエンコードタスクを開始
+        self._video_encoding_task_ref = asyncio.create_task(self._video_encoding_task.run(encoding_start_sequence))
+        self.__registerVideoEncodingTaskRef(self._video_encoding_task_ref)
+        logging.info(f'{self.log_prefix}[Segment {encoding_start_sequence}] New Encoding Task Started.')
 
 
     async def __cancelVideoEncodingTask(
