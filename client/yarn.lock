@@ -6406,7 +6406,7 @@ tinyspy@^3.0.2:
   resolved "https://registry.yarnpkg.com/tinyspy/-/tinyspy-3.0.2.tgz#86dd3cf3d737b15adcf17d7887c84a75201df20a"
   integrity sha512-n1cw8k1k0x4pgA2+9XrOkFydTerNcJ1zWCO5Nn9scWHTD+5tp8dghT2x1uduQePZTZgd3Tupf+x9BxJjeJi77Q==
 
-tlvdemux@^0.3.8:
+tlvdemux@0.3.8, tlvdemux@^0.3.6:
   version "0.3.8"
   resolved "https://registry.yarnpkg.com/tlvdemux/-/tlvdemux-0.3.8.tgz#5282cfc76520bde59c2a377809cfcb9d7617bb63"
   integrity sha512-6FBTNAeEXmNbXqeyt4ICXvhKRUEEVloe68BerMAABGN+MWaDFBR9jj/TVlcsxk2V7PUnpzctszR1DMCZ9KBRng==
