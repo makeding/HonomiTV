@@ -36,7 +36,7 @@
         "libaribhtml5": "^0.2.1",
         "mitt": "^3.0.1",
         "mpeg2toh264": "github:soraneoumi/mpeg2toh264#b104095a5e7af3eceac656a939e0cfdbbd57bfe0",
-        "mpegts.js": "github:tsukumijima/mpegts.js#9f6c3dbb661754f0d3e7b42949fbcf698883d480",
+        "mpegts.js": "github:tsukumijima/mpegts.js#3506fc236edfc0c507db190de7a592668dc45018",
         "nanoid": "^5.1.16",
         "ohash": "^1.1.3",
         "piexifjs": "^2.0.0-beta.9",

@@ -159,6 +159,11 @@ export default defineComponent({
                 return;
             }
 
+            // 初回チャンネル情報取得の失敗や画面離脱直後などでダミー値 (NID0-SID0) のままの場合はプレイヤーを初期化しない
+            if (this.channelsStore.channel.current.id === 'NID0-SID0') {
+                return;
+            }
+
             // PlayerController を初期化
             const controller = new PlayerController('Live');
             player_controller = controller;

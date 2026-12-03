@@ -53,11 +53,15 @@ class FileRecordingInfo:
     - last_checked: ファイルの最終チェック日時
     - file_size: ファイルのサイズ
     - mtime_continuous_start_at: ファイルの最終更新日時が継続的に更新されている場合の継続更新の開始日時
+    - is_retry_analysis_after_completion: 録画中の解析失敗後、録画完了時に一度だけ再解析を待機しているか
     """
     last_modified: datetime
     last_checked: datetime
     file_size: int
     mtime_continuous_start_at: datetime | None
+    # 解析失敗後も完了確認に必要な追跡状態を保持し、processRecordedFile() は録画中の再解析を抑止する
+    # __checkRecordingCompletion() が追跡状態を削除してから再解析を呼ぶことで、完了後の再試行は一度だけになる
+    is_retry_analysis_after_completion: bool = False
 
 
 @dataclass(slots=True)
@@ -1225,6 +1229,10 @@ class RecordedScanTask:
                     is_file_system_recording is True
                 )
                 if is_recording:
+                    # 録画中に解析が失敗したファイルは、変更イベントや一括スキャンがあっても録画中は再解析しない
+                    # 更新日時とサイズの監視は継続し、完了確認が追跡状態を外してから一度だけ再解析する
+                    if self._recording_files[file_path].is_retry_analysis_after_completion is True:
+                        return
                     # 既に DB に登録済みで録画中の場合は再解析しない
                     if (force_update is False and
                         existing_recorded_video_summary is not None and
@@ -1434,7 +1442,11 @@ class RecordedScanTask:
                     if existing_recorded_video_summary is not None:
                         await RecordedVideo.filter(id=existing_recorded_video_summary.id).update(status='AnalysisFailed')
                         existing_recorded_video_summary.status = 'AnalysisFailed'
-                    self._recording_files.pop(file_path, None)  # もし録画中扱いであればここで削除
+                    # 録画中の解析失敗は完了確認の追跡対象に残し、録画完了時に一度だけ再解析させる
+                    # 録画済みのファイルは _recording_files に存在しないため自動で再試行しない
+                    recording_info_after_failure = self._recording_files.get(file_path)
+                    if recording_info_after_failure is not None:
+                        recording_info_after_failure.is_retry_analysis_after_completion = True
                     return
                 finally:
                     if should_wait_executor is True:
@@ -1447,7 +1459,10 @@ class RecordedScanTask:
                     if existing_recorded_video_summary is not None:
                         await RecordedVideo.filter(id=existing_recorded_video_summary.id).update(status='AnalysisFailed')
                         existing_recorded_video_summary.status = 'AnalysisFailed'
-                    self._recording_files.pop(file_path, None)  # もし録画中扱いであればここで削除
+                    # 例外を送出せず解析結果が得られなかった場合も、録画中であれば完了時に一度だけ再解析させる
+                    recording_info_after_failure = self._recording_files.get(file_path)
+                    if recording_info_after_failure is not None:
+                        recording_info_after_failure.is_retry_analysis_after_completion = True
                     return
 
                 # 60秒未満のファイルは録画失敗または切り抜きとみなしてスキップ
@@ -2953,6 +2968,14 @@ class RecordedScanTask:
                         stat = await file_path.stat()
                         current_modified = datetime.fromtimestamp(stat.st_mtime, tz=JST)
                         current_size = stat.st_size
+
+                        # 変更通知を取りこぼした場合も、完了確認で検出したサイズと更新日時を次回の比較に反映する
+                        ## 古いサイズのままではサイズ一致条件を永久に満たせず、録画完了として検知されなくなるため
+                        ## 変化を検出した回は完了扱いにせず、次回チェック時に同じサイズで更新が止まっていることを確認する
+                        if current_size != recording_info.file_size:
+                            recording_info.file_size = current_size
+                            recording_info.last_modified = current_modified
+                            continue
 
                         # RECORDING_COMPLETE_SECONDS 秒以上更新がなく、かつファイルサイズが変化していない場合は録画完了と判断
                         if ((now - current_modified).total_seconds() >= self.RECORDING_COMPLETE_SECONDS and

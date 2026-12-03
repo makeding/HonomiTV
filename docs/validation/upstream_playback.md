@@ -1,5 +1,10 @@
 # Selective upstream integration
 
+## Full upstream merge (2026-12-04)
+
+- Merge `upstream/master` at `0a302598` into `h-dev`. Adopt the mpegts.js update, live comment and tuner lifecycle fixes, recording completion detection, Windows EDCB startup handling, and the upstream BML proxy and OAuth callback changes.
+- Keep the fork's playback session disposal, Jellyfin channel selection, ARIB HTML5 proxy, and mpeg2toh264, DPlayer and web-bml pins. Preserve tracked `client/dist` byte-for-byte from `73abb5ac`; the release workflow owns artifact regeneration.
+
 ## Full upstream merge (2026-11-18)
 
 - Merge `upstream/master` at `af98b172` into `h-dev`. Adopt the Torne CS ranking baseline and SQL filtering performance changes, reservation-list loading geometry, NX-Jikkyo reconnect-notice handling, and Ruff's explicit UTF-8 `open()` checks.
