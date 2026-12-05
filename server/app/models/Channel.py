@@ -74,6 +74,7 @@ class Channel(TortoiseModel):
     ## モデルの取得は非同期のため、@property は使えない
     program_present: Any
     program_following: Any
+    has_paid_program: bool
 
     @property
     def is_display(self) -> bool:

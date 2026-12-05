@@ -11,7 +11,7 @@
         </section>
         <section class="program-info">
             <h1 class="program-info__title"
-                v-html="ProgramUtils.decorateProgramInfo(channelsStore.channel.current.program_present, 'title')">
+                v-html="ProgramUtils.decorateProgramInfo(channelsStore.channel.current.program_present, 'title', channelsStore.channel.current.has_paid_program)">
             </h1>
             <div class="program-info__time">
                 {{ProgramUtils.getProgramTime(channelsStore.channel.current.program_present)}}
@@ -30,7 +30,7 @@
                 <Icon class="program-info__next-icon" icon="fluent:fast-forward-20-filled" width="16px" />
             </div>
             <span class="program-info__next-title"
-                v-html="ProgramUtils.decorateProgramInfo(channelsStore.channel.current.program_following, 'title')">
+                v-html="ProgramUtils.decorateProgramInfo(channelsStore.channel.current.program_following, 'title', channelsStore.channel.current.has_paid_program)">
             </span>
             <div class="program-info__next-time">
                 {{ProgramUtils.getProgramTime(channelsStore.channel.current.program_following)}}

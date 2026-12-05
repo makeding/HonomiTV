@@ -363,13 +363,19 @@ export class ProgramUtils {
      * @param key 番組情報のオブジェクトから取り出すプロパティのキー
      * @returns 装飾した文字列
      */
-    static decorateProgramInfo(program: ILiveProgram | IRecordedProgram | ICaptureProgram | null, key: string): string {
+    static decorateProgramInfo(program: ILiveProgram | IRecordedProgram | ICaptureProgram | null, key: string, has_paid_program = false): string {
 
         // program が空でないかつ、program[key] が存在する
         if (program !== null && program[key] !== null) {
 
             // 番組情報に含まれる HTML の特殊文字で表示がバグらないように、事前に HTML エスケープしておく
-            const text = Utils.escapeHTML(program[key]);
+            let text = Utils.escapeHTML(program[key]);
+
+            // 有料番組のあるチャンネルでは無料番組を番組記号で示す
+            if (key === 'title' && has_paid_program && 'is_free' in program && program.is_free === true &&
+                !/\[(?:無|無料)\]|🈚|無料/.test(text)) {
+                text = `[無料] ${text}`;
+            }
 
             // 正規表現パターンを取得
             const patterns = ProgramUtils.getEnclosedCharactersRemovalPatterns();

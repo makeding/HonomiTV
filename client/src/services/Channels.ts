@@ -60,6 +60,7 @@ export interface ILiveChannel extends IChannel {
     // 以下はすべて動的に生成される TV ライブストリーミング用の追加カラム
     is_display: boolean;
     viewer_count: number | null;
+    has_paid_program?: boolean;
     program_present: ILiveProgram | null;
     program_following: ILiveProgram | null;
 }
@@ -91,6 +92,7 @@ export const ILiveChannelDefault: ILiveChannel = {
     terrestrial_regions: null,
     is_display: true,
     viewer_count: 0,
+    has_paid_program: false,
     program_present: IProgramDefault,
     program_following: IProgramDefault,
 };

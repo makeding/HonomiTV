@@ -16,6 +16,7 @@ from app import logging, schemas
 from app.config import Config
 from app.constants import HTTPX_CLIENT, JST, LOGO_DIR, VERSION
 from app.models.Channel import Channel
+from app.models.Program import Program
 from app.routers.UsersRouter import GetCurrentUser
 from app.streams.LiveStream import LiveStream
 from app.utils import (
@@ -141,6 +142,7 @@ async def ChannelsAPI(
     ## SQL 文の時間比較は、左にいくほど時刻が小さく、右にいくほど時刻が大きくなるように統一している
     ## 番組時間は EPG の仕様上必ず24時間以下に収まるので、パフォーマンスを考慮して24時間以内に放送開始予定の番組のみに絞り込む
     pf_programs: list[dict[str, Any]] = []
+    paid_channel_ids: set[str] = set()
     if include_broadcast is True:
         connection = connections.get('default')
         tasks.append(connection.execute_query_dict(
@@ -171,12 +173,22 @@ async def ChannelsAPI(
             now, now + timedelta(hours=24),  # 24時間以内に放送開始予定の番組
         ],
         ))
+        # 今後 48 時間の番組表から、有料番組があるチャンネルをまとめて取得する
+        tasks.append(connection.execute_query_dict(
+            """
+            SELECT DISTINCT channel_id
+            FROM programs
+            WHERE is_free = 0 AND end_time > (?) AND start_time < (?)
+            """,
+            [now, now + timedelta(hours=48)],
+        ))
 
     # Jellyfin への接続失敗はネットワークテレビの領域にだけ明示し、ローカル放送局を返し続ける
     if include_broadcast is True:
         local_results = await asyncio.gather(*tasks)
         channels = cast(list[Channel], local_results[0])
         pf_programs = cast(list[dict[str, Any]], local_results[1])
+        paid_channel_ids = {row['channel_id'] for row in local_results[2]}
     if include_iptv is True:
         iptv_channels, iptv_error = await GetIPTVChannels()
     else:
@@ -224,6 +236,7 @@ async def ChannelsAPI(
             ),
             'is_display': True,
             'viewer_count': 0,
+            'has_paid_program': channel.type in ('BS', 'CS', 'SKY', 'BS4K') and channel.id in paid_channel_ids,
             'program_present': None,
             'program_following': None,
         }
@@ -352,6 +365,12 @@ async def ChannelAPI(
 
     # 現在と次の番組情報を取得
     channel.program_present, channel.program_following = await channel.getCurrentAndNextProgram()
+
+    # 衛星チャンネルの今後 48 時間に有料番組があるかを取得する
+    now = datetime.now(JST)
+    channel.has_paid_program = channel.type in ('BS', 'CS', 'SKY', 'BS4K') and await Program.filter(
+        channel_id=channel.id, is_free=False, end_time__gt=now, start_time__lt=now + timedelta(hours=48),
+    ).exists()
 
     # 地デジチャンネルの地域名のリストを設定 (デバッグ用)
     # 広域放送局の場合は複数の地域名が含まれる

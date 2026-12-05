@@ -67,6 +67,7 @@ class LiveChannel(Channel):
     # 以下はすべて動的に生成される TV ライブストリーミング用の追加カラム
     is_display: bool
     viewer_count: int
+    has_paid_program: bool = False
     program_present: Program | None
     program_following: Program | None
 

@@ -93,6 +93,8 @@
 
 ## Observable playback contract
 
+- 衛星チャンネルで今後 48 時間の番組表に有料番組がある場合、無料番組のタイトルに無料を示す記号や文言がなければ先頭に「無料」を表示する。地デジでは自動追加しない。
+
 - Standalone data services (`service_type=0xC0`) outside terrestrial one-seg are selectable in the broadcast channel list, including BS SID 791. Their type comes from the last successful Mirakurun/EDCB channel discovery, refreshed before startup accepts traffic and on normal channel updates; unavailable metadata defaults to ordinary broadcast behavior without changing stored records or requiring a database migration.
 - Data-only viewing receives the original decoded MPEG-TS directly from Mirakurun/EDCB into the existing web-bml decoder. It never starts an encoder, waits for a video frame, or subscribes to video-task events. BML remains enabled for this channel even when optional data broadcasting on video channels is disabled. The existing remote and player restart control remain usable; loading ends on BML load, and receive/render timeouts show a reason and adjacent retry action without automatic video restarts. Leaving or switching channels cancels reception and releases the owned tuner.
 - Entering a standalone data channel opens the data-broadcasting panel and remote while preserving the selected viewing tab, as in h-dev before this merge. This does not overwrite saved panel preferences. Leaving restores the previous remote state, and the user can still close the remote or panel while viewing the data service.

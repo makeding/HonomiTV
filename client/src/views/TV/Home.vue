@@ -91,7 +91,7 @@
                                 <div class="channel__program-present">
                                     <div class="channel__program-present-title-wrapper">
                                         <span class="channel__program-present-title"
-                                            v-html="ProgramUtils.decorateProgramInfo(home_channel.representative.program_present, 'title')"></span>
+                                            v-html="ProgramUtils.decorateProgramInfo(home_channel.representative.program_present, 'title', home_channel.representative.has_paid_program)"></span>
                                         <span class="channel__program-present-time">{{ProgramUtils.getProgramTime(home_channel.representative.program_present)}}</span>
                                     </div>
                                     <span class="channel__program-present-description"
@@ -105,7 +105,7 @@
                                             <path fill="currentColor" d="M10.018 5.486a1 1 0 0 1 1.592-.806l5.88 4.311a1.25 1.25 0 0 1 0 2.017l-5.88 4.311a1 1 0 0 1-1.592-.806v-3.16L4.61 15.319a1 1 0 0 1-1.592-.806V5.486A1 1 0 0 1 4.61 4.68l5.408 3.966v-3.16Z"></path>
                                         </svg>
                                         <span class="channel__program-following-title-text"
-                                              v-html="ProgramUtils.decorateProgramInfo(home_channel.representative.program_following, 'title')"></span>
+                                              v-html="ProgramUtils.decorateProgramInfo(home_channel.representative.program_following, 'title', home_channel.representative.has_paid_program)"></span>
                                     </div>
                                     <span class="channel__program-following-time">{{ProgramUtils.getProgramTime(home_channel.representative.program_following)}}</span>
                                 </div>

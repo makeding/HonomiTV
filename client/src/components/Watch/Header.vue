@@ -9,7 +9,8 @@
             </div>
         </div>
         <span class="watch-header__program-title" v-html="ProgramUtils.decorateProgramInfo(
-            playback_mode === 'Live' ? channelsStore.channel.current.program_present : playerStore.recorded_program, 'title'
+            playback_mode === 'Live' ? channelsStore.channel.current.program_present : playerStore.recorded_program, 'title',
+            playback_mode === 'Live' && channelsStore.channel.current.has_paid_program
         )"></span>
         <span class="watch-header__program-time">
             {{ProgramUtils.getProgramTime(playback_mode === 'Live' ? channelsStore.channel.current.program_present : playerStore.recorded_program, true)}}
