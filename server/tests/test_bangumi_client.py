@@ -3,7 +3,7 @@ import unittest
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2 as httpx
 
 from app import schemas
 from app.metadata.SeriesIndexer import ParseSeriesTitle
@@ -305,6 +305,7 @@ class BangumiClientTest(unittest.TestCase):
 class BangumiClientAsyncTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         BangumiClient._read_cache.clear()
+        BangumiClient._read_errors.clear()
         BangumiClient._read_locks.clear()
 
     async def test_read_cache_coalesces_and_expires_without_sharing_auth(self) -> None:
@@ -324,7 +325,7 @@ class BangumiClientAsyncTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await BangumiClient._getCachedJSON(client, url, 'token'))['type'], 2)
             await BangumiClient._getCachedJSON(client, url, 'other-token')
             self.assertEqual(client.get.await_count, 2)
-        with patch('app.utils.BangumiClient.monotonic', return_value=311):
+        with patch('app.utils.BangumiClient.monotonic', return_value=10 + BangumiClient.READ_CACHE_TTL_SECONDS):
             await BangumiClient._getCachedJSON(client, url, 'token')
             self.assertEqual(client.get.await_count, 3)
         with patch.object(BangumiClient, 'READ_CACHE_MAX_ENTRIES', 1):
@@ -332,7 +333,7 @@ class BangumiClientAsyncTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(BangumiClient._read_cache), 1)
 
     async def test_read_cache_retries_failures(self) -> None:
-        """タイムアウト・429・404 は成功キャッシュにならず、後続取得で回復できる。"""
+        """タイムアウト・429・404 は短時間共有し、期限後の取得で回復できる。"""
 
         for failure in (
             httpx.ConnectTimeout('timeout'),
@@ -342,16 +343,22 @@ class BangumiClientAsyncTest(unittest.IsolatedAsyncioTestCase):
                                   response=httpx.Response(404)),
         ):
             BangumiClient._read_cache.clear()
+            BangumiClient._read_errors.clear()
             response = MagicMock()
             response.json.return_value = {'data': []}
             client = AsyncMock()
             client.get.side_effect = [failure, response]
-            with self.assertRaises(httpx.HTTPError):
-                await BangumiClient._getCachedJSON(client, 'https://api.bgm.tv/v0/episodes', 'token')
+            with patch('app.utils.BangumiClient.monotonic', return_value=10):
+                with self.assertRaises(httpx.HTTPError):
+                    await BangumiClient._getCachedJSON(client, 'https://api.bgm.tv/v0/episodes', 'token')
+                with self.assertRaises(httpx.HTTPError):
+                    await BangumiClient._getCachedJSON(client, 'https://api.bgm.tv/v0/episodes', 'token')
+                self.assertEqual(client.get.await_count, 1)
             self.assertEqual(len(BangumiClient._read_cache), 0)
-            self.assertEqual(await BangumiClient._getCachedJSON(
-                client, 'https://api.bgm.tv/v0/episodes', 'token',
-            ), {'data': []})
+            with patch('app.utils.BangumiClient.monotonic', return_value=70):
+                self.assertEqual(await BangumiClient._getCachedJSON(
+                    client, 'https://api.bgm.tv/v0/episodes', 'token',
+                ), {'data': []})
             self.assertEqual(client.get.await_count, 2)
 
     """Bangumi API を呼び出す前のローカル対象判定を検証する。"""

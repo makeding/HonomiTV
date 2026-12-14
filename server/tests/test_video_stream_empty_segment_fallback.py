@@ -3,7 +3,11 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from app.streams.VideoStream import StreamEncodingOptions, VideoStream, VideoStreamSegment
+from app.streams.VideoStream import (
+    StreamEncodingOptions,
+    VideoStream,
+    VideoStreamSegment,
+)
 
 
 class VideoStreamEmptySegmentFallbackTest(unittest.IsolatedAsyncioTestCase):

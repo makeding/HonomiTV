@@ -4,6 +4,7 @@ import asyncio
 import re
 import unicodedata
 from collections import OrderedDict
+from contextvars import ContextVar
 from copy import deepcopy
 from difflib import SequenceMatcher
 from hashlib import sha256
@@ -49,10 +50,16 @@ class BangumiClient:
     _sync_tasks: set[asyncio.Task[None]] = set()
     _subject_merge_locks: dict[int, asyncio.Lock] = {}
     # 認証ごとに読み取り結果を隔離し、公開範囲の違うアカウントへ応答を流用しない。
-    ## token は保持せずハッシュだけをキーに使う。章追加を反映するため有効期間は 5 分とする。
-    READ_CACHE_TTL_SECONDS = 300
-    READ_CACHE_MAX_ENTRIES = 512
+    ## token は保持せずハッシュだけをキーに使う。章追加は 6 時間以内に反映する。
+    READ_CACHE_TTL_SECONDS = 6 * 60 * 60
+    READ_CACHE_MAX_ENTRIES = 8192
     _read_cache: OrderedDict[tuple[str, str, tuple[tuple[str, int], ...]], tuple[float, Any]] = OrderedDict()
+    _read_errors: OrderedDict[tuple[str, str, tuple[tuple[str, int], ...]], tuple[float, httpx.HTTPError]] = OrderedDict()
+    # 同期単位で接続と失敗した取得を共有し、次回の同期では再取得する。
+    _sync_client: ContextVar[httpx.AsyncClient | None] = ContextVar('bangumi_sync_client', default=None)
+    _sync_errors: ContextVar[dict[tuple[str, str, tuple[tuple[str, int], ...]], httpx.HTTPError] | None] = ContextVar(
+        'bangumi_sync_errors', default=None,
+    )
     # 同一キーの並行取得は直列化し、使われなくなったロックは自動的に解放する。
     _read_locks: WeakValueDictionary[tuple[str, str, tuple[tuple[str, int], ...]], asyncio.Lock] = WeakValueDictionary()
 
@@ -74,26 +81,41 @@ class BangumiClient:
             Any: 呼び出し元の変更がキャッシュへ波及しない JSON のコピー。
 
         Raises:
-            httpx.HTTPError: 取得に失敗した場合。失敗応答はキャッシュしない。
+            httpx.HTTPError: 取得に失敗した場合。
         """
 
         key = (sha256(access_token.encode()).hexdigest(), url, tuple(sorted((params or {}).items())))
         lock = cls._read_locks.setdefault(key, asyncio.Lock())
         async with lock:
+            errors = cls._sync_errors.get()
+            if errors is not None and key in errors:
+                raise errors[key]
             now = monotonic()
-            # 期限切れの応答は削除し、認証失効や新しい章を定期的に再検証する。
-            for expired_key, (expires_at, _) in list(cls._read_cache.items()):
-                if expires_at <= now:
-                    del cls._read_cache[expired_key]
+            if key in cls._read_errors:
+                expires_at, error = cls._read_errors[key]
+                if expires_at > now:
+                    raise error
+                del cls._read_errors[key]
             if key in cls._read_cache:
-                cls._read_cache.move_to_end(key)
-                return deepcopy(cls._read_cache[key][1])
-            response = await client.get(
-                url = url,
-                headers = {**API_REQUEST_HEADERS, 'Authorization': f'Bearer {access_token}'},
-                params = params,
-            )
-            response.raise_for_status()
+                expires_at, payload = cls._read_cache[key]
+                if expires_at > now:
+                    cls._read_cache.move_to_end(key)
+                    return deepcopy(payload)
+                del cls._read_cache[key]
+            try:
+                response = await (cls._sync_client.get() or client).get(
+                    url = url,
+                    headers = {**API_REQUEST_HEADERS, 'Authorization': f'Bearer {access_token}'},
+                    params = params,
+                )
+                response.raise_for_status()
+            except httpx.HTTPError as ex:
+                if errors is not None:
+                    errors[key] = ex
+                cls._read_errors[key] = (monotonic() + 60, ex)
+                while len(cls._read_errors) > cls.READ_CACHE_MAX_ENTRIES:
+                    cls._read_errors.popitem(last=False)
+                raise
             payload = response.json()
             # 成功した JSON だけ保存し、最近使われていない項目から容量上限まで追い出す。
             cls._read_cache[key] = (monotonic() + cls.READ_CACHE_TTL_SECONDS, deepcopy(payload))
@@ -344,7 +366,7 @@ class BangumiClient:
             while True:
                 # コレクション状態・作品種別を API 側で分割せず全件取得し、視聴中・視聴済みのアニメ・実写だけをローカルで選ぶ。
                 ## これにより、ユーザーごとの候補一覧はページ数分のリクエストだけで揃う。
-                response = await httpx_client.get(
+                response = await (cls._sync_client.get() or httpx_client).get(
                     url = f'{cls.API_BASE_URL}/users/{user.bangumi_user_name}/collections',
                     headers = headers,
                     params = {
@@ -425,6 +447,28 @@ class BangumiClient:
 
         Raises:
             httpx.HTTPError: Bangumi API への接続または HTTP エラーが発生した場合。
+        """
+
+        async with HTTPX_CLIENT() as client:
+            client_token = cls._sync_client.set(client)
+            errors_token = cls._sync_errors.set({})
+            try:
+                return await cls._syncUserCollections(user)
+            finally:
+                cls._sync_errors.reset(errors_token)
+                cls._sync_client.reset(client_token)
+
+
+    @classmethod
+    async def _syncUserCollections(cls, user: User) -> int:
+        """
+        共有接続を使ってコレクションと録画を照合する。
+
+        Args:
+            user (User): Bangumi アカウント連携済みのユーザー。
+
+        Returns:
+            int: 照合できた Series 数。
         """
 
         eligible_series = [

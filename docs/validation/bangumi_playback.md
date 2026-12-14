@@ -2,6 +2,7 @@
 
 ## Contract
 
+- Bangumi collection matching reuses one HTTP connection pool per synchronization. Successful subject, relation and episode reads are shared for six hours; newly added metadata is reconsidered after expiry. Failed reads are shared for one minute and within the current synchronization, then retried. Authentication remains isolated by token.
 - Reuse existing Web settings/history cloud sync and TV history checkpoints. Do not add a separate progress request, timer or client completion gate. Only an explicitly attached current playback time axis may trigger Bangumi updates; importing or merging historical lists alone does not. Save history before syncing Bangumi and isolate provider failures from history persistence.
 - The backend owns completion policy. Web and Komorebi send the current playback position and resolved duration periodically; neither client calculates 90%, CM boundaries, channel rules or episode slots.
 - CS333 / AT-X animation with an identified integer episode and a normal half-hour slot becomes eligible at 20:00. Anime identification requires the animation EPG genre; other channels and non-animation programmes retain the existing CM/90% policy.
