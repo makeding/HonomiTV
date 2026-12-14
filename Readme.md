@@ -14,14 +14,11 @@ BS4K / BS8K 対応は HonomiTV 単体の機能ではありません。受信・�
 
 **受信・復号・配信**
 
-- **[tbs6812_drv](https://github.com/otya128/tbs6812_drv)**: TBS6812（PT4K）で ISDB-S3 の MMT/TLV を受信するための Linux DVB ドライバー
-- **[recdvb4k](https://github.com/makeding/recdvb4k)**: PT4K から MMT/TLV を取得し、ARIB STD-B61 / ACAS で復号した Raw MMT/TLV を録画・配信パイプラインへ渡す recdvb Fork
-- **[px4_drv](https://github.com/makeding/px4_drv/tree/linux-with-card-reader)**: PLEX チューナー向けドライバー Fork。4K チューナーとしてではなく、現在の Linux 構成では内蔵カードリーダーを PC/SC から利用するためにも使用
-- **[casproxyserver](https://github.com/makeding/casproxyserver)**: ACAS / B-CAS カードを別ホストから PC/SC 互換で利用するためのスマートカードプロキシ。recdvb4k と dantto4k から利用可能
+- **[makeding/tbs6812_drv](https://github.com/otya128/tbs6812_drv)**: TBS6812（PT4K）で DVB-T/S | ISDB-T/S/S3 | J.83B を受信するための Linux DVB ドライバー　フォーク
+- **[makeding/recisdb-rs](https://github.com/makeding/recisdb-rs)**: 何が改善した？の recisdb-rs フォーク
 - **[Hiraku](https://github.com/makeding/Hiraku)**: チューナーホスト上の許可済み受信パイプラインを Mirakurun から遠隔実行し、BS4K の Raw MMT/TLV を TCP 経由で中継
-- **[dantto4k](https://github.com/nekohkr/dantto4k)**: MMT/TLV の復号と MPEG-2 TS への再多重化を行う変換系。Mirakurun の `mmtsDecoder` として利用でき、Raw 配信時は `decode=0` によりバイパス
-- **[Mirakurun（huggy/4.0）](https://github.com/makeding/Mirakurun/tree/huggy/4.0)**: BS4K チャンネル、`commandBS4K`、MMTS デコーダーの管理、`decode=0` による Raw MMT/TLV パススルーに対応した Mirakurun Fork
-- **[EPGStation](https://github.com/makeding/EPGStation)**: `recordedBS4KFormat: mmts` で Mirakurun の Raw MMT/TLV をそのまま録画できる EPGStation Fork。生成した録画は HonomiTV の録画同期・追いかけ再生から利用可能
+- **[makeding/Mirakurun](https://github.com/makeding/Mirakurun/tree/huggy/4.0)**: BS4K チャンネル、`commandBS4K`、MMTS デコーダーの管理、`decode=0` による Raw MMT/TLV パススルーに対応したフォーク
+- **[makeding/EPGStation](https://github.com/makeding/EPGStation)**: `recordedBS4KFormat: mmts` で Mirakurun の Raw MMT/TLV をそのまま録画できる EPGStation Fork。生成した録画は HonomiTV の録画同期・追いかけ再生から利用可能
 
 **解析・変換の共通基盤**
 
@@ -32,7 +29,7 @@ BS4K / BS8K 対応は HonomiTV 単体の機能ではありません。受信・�
 
 - **[tlvdemux](https://github.com/makeding/tlvdemux)**: libaribtlv の機能をブラウザ向け WASM として提供し、Raw MMT/TLV のライブ・録画再生、解多重化、MSE 向け fMP4 生成、録画時間取得と Range シークを担当
 - **[aribb62.js](https://github.com/makeding/aribb62.js)**: MMT/TLV から取り出した ARIB STD-B62 / TTML 字幕をブラウザ上に描画
-- **[DPlayer](https://github.com/makeding/DPlayer)**: tlvdemux・aribb62.js を統合した本 Fork 向けプレイヤー。Raw MMT/TLV のライブ・録画・追いかけ再生とプレイヤー UI を担当
+- **[makeding/DPlayer](https://github.com/makeding/DPlayer)**: tlvdemux・aribb62.js を統合した本 Fork 向けプレイヤー。Raw MMT/TLV のライブ・録画・追いかけ再生とプレイヤー UI を担当
 - **[libaribhtml5](https://github.com/makeding/libaribhtml5)**: ARIB HTML5 受信機 API、放送リソース用 VFS、MMT/TLV データ放送画面の実行環境を提供
 
 **Android TV 端末**
@@ -40,7 +37,9 @@ BS4K / BS8K 対応は HonomiTV 単体の機能ではありません。受信・�
 - **[Honorebi](https://github.com/makeding/Honorebi)**: Android TV 向け [Komorebi](https://github.com/BeerEgg2001/Komorebi) Fork。HonomiTV から Raw MMT/TLV を直接再生し、データ放送・字幕・録画シークに加えて、ペアリング、視聴履歴同期、テレビで再生、リモート操作に対応
 - **[libaribcaption（b62）](https://github.com/makeding/libaribcaption/tree/b62)**: Honorebi に組み込み、ARIB STD-B62 字幕を Android TV 上でネイティブ描画するために拡張した libaribcaption Fork
 
-HonomiTV はこれらをまとめ、チャンネル・録画・ユーザー・配信 URL・再生状態・字幕・データ放送のライフサイクルを管理します。すべてが必須ではなく、チューナーの接続方式、Raw MMT/TLV と MPEG-2 TS のどちらを扱うか、Web と Android TV のどちらで再生するかに応じて必要な構成が異なります。
+HonomiTV はこれらをまとめ、チャンネル・録画・ユーザー・配信 URL・再生状態・字幕・データ放送のライフサイクルを管理します。
+
+すべてが必須ではなく、チューナーの接続方式、Raw MMT/TLV と MPEG-2 TS のどちらを扱うか、Web と Android TV のどちらで再生するかに応じて必要な構成が異なります。
 
 ### BS4K / BS8K・再生
 
