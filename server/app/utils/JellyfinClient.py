@@ -19,6 +19,10 @@ from app.constants import HTTPX_CLIENT, VERSION
 class JellyfinError(Exception):
     """Jellyfin との通信失敗を利用者向けの安全な理由へ変換する例外。"""
 
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 @dataclass
 class JellyfinPlaybackSession:
@@ -31,6 +35,7 @@ class JellyfinPlaybackSession:
     resource_urls: OrderedDict[str, str] = field(default_factory=OrderedDict)
     last_accessed_at: float = field(default_factory=time.time)
     closing: bool = False
+    close_attempts: int = 0
 
 
 class JellyfinClient:
@@ -41,6 +46,7 @@ class JellyfinClient:
     _authentication_lock = asyncio.Lock()
     _playback_sessions: dict[str, JellyfinPlaybackSession] = {}
     SESSION_TIMEOUT_SECONDS = 90
+    MAX_CLOSE_ATTEMPTS = 5
 
     @classmethod
     def is_configured(cls) -> bool:
@@ -138,7 +144,10 @@ class JellyfinClient:
                 detail = str(response.json().get('Message', '')).strip()
             except (TypeError, ValueError):
                 pass
-            raise JellyfinError(detail or f'Jellyfin API が HTTP {response.status_code} を返しました。')
+            raise JellyfinError(
+                detail or f'Jellyfin API が HTTP {response.status_code} を返しました。',
+                status_code=response.status_code,
+            )
         return response
 
     @classmethod
@@ -302,15 +311,26 @@ class JellyfinClient:
         if session.live_stream_id is None:
             cls._playback_sessions.pop(session_id, None)
             return
+        session.close_attempts += 1
         try:
+            # Jellyfin の LiveStreams/Close はクエリ文字列の liveStreamId を必須とする。
             # 設定が無効化された後も、既に開いた上流 LiveStream は必ず閉じる。
             await cls._request(
                 'POST',
                 'LiveStreams/Close',
                 allow_disabled=True,
-                json={'LiveStreamId': session.live_stream_id},
+                params={'liveStreamId': session.live_stream_id},
             )
         except JellyfinError as error:
+            if error.status_code in (400, 404, 410):
+                # 上流側で既に終了・無効化されている LiveStream は再試行しても復旧しないため破棄する。
+                logging.info(f'[JellyfinClient] Live stream already closed or invalid ({error.status_code}); dropping session')
+                cls._playback_sessions.pop(session_id, None)
+                return
+            if session.close_attempts >= cls.MAX_CLOSE_ATTEMPTS:
+                logging.warning(f'[JellyfinClient] Failed to close live stream after {session.close_attempts} attempts; dropping session: {error}')
+                cls._playback_sessions.pop(session_id, None)
+                return
             logging.warning(f'[JellyfinClient] Failed to close live stream: {error}')
             return
         cls._playback_sessions.pop(session_id, None)

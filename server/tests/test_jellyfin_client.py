@@ -204,6 +204,35 @@ class JellyfinClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(session.session_id, JellyfinClient._playback_sessions)  # pyright: ignore[reportPrivateUsage]
         self.assertEqual(request.await_count, 2)
         self.assertTrue(request.await_args_list[0].kwargs['allow_disabled'])
+        self.assertEqual(request.await_args_list[0].kwargs['params'], {'liveStreamId': 'live-1'})
+        self.assertNotIn('json', request.await_args_list[0].kwargs)
+
+    async def test_close_permanent_400_evicts_session_without_infinite_retries(self) -> None:
+        session = JellyfinPlaybackSession('e' * 32, 'http://jellyfin.example:8096/live.ts', 'mpegts', 'live-gone')
+        JellyfinClient._playback_sessions[session.session_id] = session  # pyright: ignore[reportPrivateUsage]
+        request = AsyncMock(side_effect=JellyfinError('Jellyfin API が HTTP 400 を返しました。', status_code=400))
+        with (
+            patch('app.utils.JellyfinClient.GetJellyfinConfig', return_value=self._config()),
+            patch.object(JellyfinClient, '_request', request),
+        ):
+            await JellyfinClient.close_playback(session.session_id)
+
+        self.assertNotIn(session.session_id, JellyfinClient._playback_sessions)  # pyright: ignore[reportPrivateUsage]
+        self.assertEqual(request.await_count, 1)
+
+    async def test_close_transient_failure_is_dropped_after_max_attempts(self) -> None:
+        session = JellyfinPlaybackSession('f' * 32, 'http://jellyfin.example:8096/live.ts', 'mpegts', 'live-retry')
+        JellyfinClient._playback_sessions[session.session_id] = session  # pyright: ignore[reportPrivateUsage]
+        request = AsyncMock(side_effect=JellyfinError('タイムアウト'))
+        with (
+            patch('app.utils.JellyfinClient.GetJellyfinConfig', return_value=self._config()),
+            patch.object(JellyfinClient, '_request', request),
+        ):
+            for _ in range(JellyfinClient.MAX_CLOSE_ATTEMPTS):
+                await JellyfinClient.close_playback(session.session_id)
+
+        self.assertNotIn(session.session_id, JellyfinClient._playback_sessions)  # pyright: ignore[reportPrivateUsage]
+        self.assertEqual(request.await_count, JellyfinClient.MAX_CLOSE_ATTEMPTS)
 
     async def test_expired_session_is_collected(self) -> None:
         session = JellyfinPlaybackSession('d' * 32, 'http://jellyfin.example:8096/live.ts', 'mpegts', None)
