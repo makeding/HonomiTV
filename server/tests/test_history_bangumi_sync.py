@@ -52,3 +52,24 @@ class HistoryBangumiSyncTest(unittest.IsolatedAsyncioTestCase):
                 response = await client.get('/api/settings/client/watched-history')
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), {'items': [item]})
+
+                # 個別削除と全削除 API の挙動を検証する
+                second_item = {'video_id': 2, 'last_playback_position': 450.0, 'created_at': 3.0, 'updated_at': 4.0}
+                response = await client.put('/api/settings/client/watched-history', json={'items': [second_item]})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([entry['video_id'] for entry in response.json()['items']], [2, 1])
+
+                response = await client.delete('/api/settings/client/watched-history/1')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {'items': [second_item]})
+
+                # 削除後のクライアント設定 PUT でも削除済み項目は復活しない
+                response = await client.put('/api/settings/client', json={**user.client_settings, 'watched_history': [second_item]})
+                self.assertEqual(response.status_code, 204)
+                response = await client.get('/api/settings/client/watched-history')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {'items': [second_item]})
+
+                response = await client.delete('/api/settings/client/watched-history')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {'items': []})

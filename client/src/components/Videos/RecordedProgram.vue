@@ -179,6 +179,7 @@ import { ref, computed, watch } from 'vue';
 import RecordedProgramMenu from '@/components/Videos/RecordedProgramMenu.vue';
 import Message from '@/message';
 import OfflineVideos, { type IOfflineDownloadJob, type IOfflineVideo } from '@/services/OfflineVideos';
+import Settings from '@/services/Settings';
 import { type IRecordedProgram } from '@/services/Videos';
 import useSettingsStore from '@/stores/SettingsStore';
 import Utils, { ProgramUtils } from '@/utils';
@@ -247,7 +248,10 @@ const watchHistory = computed(() => {
 });
 
 // 視聴履歴から削除
-const removeFromWatchedHistory = () => {
+const removeFromWatchedHistory = async () => {
+    if (settingsStore.settings.sync_settings === true) {
+        await Settings.deleteWatchedHistoryItem(props.program.id);
+    }
     settingsStore.settings.watched_history = settingsStore.settings.watched_history.filter(history => {
         return history.video_id !== props.program.id;
     });

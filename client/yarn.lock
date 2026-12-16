@@ -3113,7 +3113,7 @@ dotenv@^16.3.1:
     aribb62.js "^0.2.0"
     axios "^1.7.2"
     balloon-css "^1.2.0"
-    tlvdemux "^0.3.6"
+    tlvdemux "^0.3.8"
 
 dunder-proto@^1.0.0, dunder-proto@^1.0.1:
   version "1.0.1"
@@ -4761,10 +4761,17 @@ levn@^0.4.1:
     prelude-ls "^1.2.1"
     type-check "~0.4.0"
 
-libaribhtml5@^0.2.1:
-  version "0.2.1"
-  resolved "https://registry.yarnpkg.com/libaribhtml5/-/libaribhtml5-0.2.1.tgz#8d9d5ade6d85a517559f908ec5298964e77b15f9"
-  integrity sha512-y18zM3IeMtty0Gdb0ktRfdHTe2qxX4JDGzqdejSCxbRvlEGYSYHOsf+bUs1LFYl5ES1KmeRwx+nD0a25JxcHYQ==
+libaribhtml5@0.2.2:
+  version "0.2.2"
+  resolved "https://registry.yarnpkg.com/libaribhtml5/-/libaribhtml5-0.2.2.tgz#a7f5444bac1ad479e86110889489312cdf205c68"
+  integrity sha512-kUNCcMBg1mWkUDy5G89Fm9KATloSahYOci0slmm3jrxNBl0kgPC6rX6SVibCLDxvNbViIOxOjPC33WbJCvmGSw==
+  dependencies:
+    libaribromsound "0.1.0"
+
+libaribromsound@0.1.0, libaribromsound@^0.1.0:
+  version "0.1.0"
+  resolved "https://registry.yarnpkg.com/libaribromsound/-/libaribromsound-0.1.0.tgz#bc8988b63a02f448ef3388a19cedc00da0dc4aaf"
+  integrity sha512-A//x7SgtQpR696iR9UyDV8/fpa/0+TI5S2iIRUfvV+ivBvJRUj7oQ1XmYK4YqALo5wz/TWB9lpiN5NqtA9MIhg==
 
 locate-path@^6.0.0:
   version "6.0.0"
@@ -4931,9 +4938,9 @@ mitt@^3.0.1:
   resolved "https://registry.yarnpkg.com/mitt/-/mitt-3.0.1.tgz#ea36cf0cc30403601ae074c8f77b7092cdab36d1"
   integrity sha512-vKivATfr97l2/QBCYAkXYDbrIWPM2IIKEl7YPhjCvKlG3kE2gm+uBo6nEXK3M5/Ffh/FLpKExzOQ3JJoJGFKBw==
 
-"mpeg2toh264@github:soraneoumi/mpeg2toh264#b104095a5e7af3eceac656a939e0cfdbbd57bfe0":
+"mpeg2toh264@github:tsukumijima/mpeg2toh264#9cde78d90944cab1f678d54ea28cee0becb4ef55":
   version "0.0.1"
-  resolved "https://codeload.github.com/soraneoumi/mpeg2toh264/tar.gz/b104095a5e7af3eceac656a939e0cfdbbd57bfe0"
+  resolved "https://codeload.github.com/tsukumijima/mpeg2toh264/tar.gz/9cde78d90944cab1f678d54ea28cee0becb4ef55"
 
 mpegts.js@^1.7.3:
   version "1.8.0"
@@ -6878,9 +6885,9 @@ vuetify@~3.7.1:
   resolved "https://registry.yarnpkg.com/vuetify/-/vuetify-3.7.19.tgz#386ab39900400e9aa811fa0569e10db650f54b84"
   integrity sha512-RrUpdBOGWGcT2oNLqXBiqYRudKTFqxTfr8lISl51Cuo80cfgRmbyDnlQQRWxE4QSNxcqXk6ZzBoJRUEXpW9C/w==
 
-"web-bml@github:makeding/web-bml#7d518e03f2bebd14061dfa990577dc5f9c77417a":
+"web-bml@github:makeding/web-bml#8f7d45c3af00eb323bdc857b6897776da1a57e50":
   version "1.0.0"
-  resolved "https://codeload.github.com/makeding/web-bml/tar.gz/7d518e03f2bebd14061dfa990577dc5f9c77417a"
+  resolved "https://codeload.github.com/makeding/web-bml/tar.gz/8f7d45c3af00eb323bdc857b6897776da1a57e50"
   dependencies:
     "@tsukumijima/aribts" "github:tsukumijima/node-aribts#v1.5.3"
     arib-subtitle-timedmetadater "^4.0.10"
@@ -6897,6 +6904,7 @@ vuetify@~3.7.1:
     koa-json "^2.0.2"
     koa-logger "^3.2.1"
     koa-router "^10.1.1"
+    libaribromsound "^0.1.0"
     mpegts.js "^1.7.3"
     pako "~1.0.11"
     react "^18.2.0"

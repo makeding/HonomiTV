@@ -1,6 +1,7 @@
 
 import APIClient from '@/services/APIClient';
 import { getSyncableClientSettings, ITimeTableGenreColors, TimeTableSizeOption } from '@/stores/SettingsStore';
+import Utils from '@/utils';
 
 
 /**
@@ -263,6 +264,24 @@ class Settings {
             return false;
         }
 
+        return true;
+    }
+
+
+    /**
+     * 視聴履歴から指定した録画番組を個別削除する
+     * @param video_id 録画番組 ID
+     * @return 成功した場合は true
+     */
+    static async deleteWatchedHistoryItem(video_id: number): Promise<boolean> {
+        if (Utils.getAccessToken() === null) {
+            return false;
+        }
+        const response = await APIClient.delete(`/settings/client/watched-history/${video_id}`);
+        if (response.type === 'error') {
+            console.warn('Failed to delete watched history item on server. Skip syncing.');
+            return false;
+        }
         return true;
     }
 

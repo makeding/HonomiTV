@@ -3,7 +3,7 @@ import asyncio
 import weakref
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
 from pydantic import Field
 
 from app import logging, schemas
@@ -180,6 +180,72 @@ async def WatchedHistoryUpdateAPI(
     return schemas.WatchedHistory(
         items=[schemas.WatchedHistoryItem.model_validate(item) for item in merged_history],
     )
+
+
+@router.delete(
+    '/client/watched-history/{video_id}',
+    summary = '視聴履歴個別削除 API',
+    response_model = schemas.WatchedHistory,
+)
+async def WatchedHistoryDeleteItemAPI(
+    video_id: Annotated[int, Path(description='視聴履歴から削除する録画番組の ID 。')],
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+):
+    """
+    ログイン中ユーザーの視聴履歴から指定した録画番組を削除する。
+
+    Args:
+        video_id (int): 削除対象の録画番組 ID 。
+        current_user (User): JWT から解決したログイン中のユーザー。
+
+    Returns:
+        schemas.WatchedHistory: 削除後の最新視聴履歴。
+    """
+
+    lock = GetClientSettingsUpdateLock(current_user.id)
+    async with lock:
+        await current_user.refresh_from_db(fields=['client_settings'])
+        client_settings = ClientSettings.model_validate(current_user.client_settings)
+        remaining_history = [
+            item for item in client_settings.watched_history
+            if int(item['video_id']) != video_id
+        ]
+        updated_settings = dict(client_settings)
+        updated_settings['watched_history'] = remaining_history
+        current_user.client_settings = updated_settings
+        await current_user.save(update_fields=['client_settings', 'updated_at'])
+    return schemas.WatchedHistory(
+        items=[schemas.WatchedHistoryItem.model_validate(item) for item in remaining_history],
+    )
+
+
+@router.delete(
+    '/client/watched-history',
+    summary = '視聴履歴全削除 API',
+    response_model = schemas.WatchedHistory,
+)
+async def WatchedHistoryClearAPI(
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+):
+    """
+    ログイン中ユーザーの視聴履歴をすべて削除する。
+
+    Args:
+        current_user (User): JWT から解決したログイン中のユーザー。
+
+    Returns:
+        schemas.WatchedHistory: 空の視聴履歴。
+    """
+
+    lock = GetClientSettingsUpdateLock(current_user.id)
+    async with lock:
+        await current_user.refresh_from_db(fields=['client_settings'])
+        client_settings = ClientSettings.model_validate(current_user.client_settings)
+        updated_settings = dict(client_settings)
+        updated_settings['watched_history'] = []
+        current_user.client_settings = updated_settings
+        await current_user.save(update_fields=['client_settings', 'updated_at'])
+    return schemas.WatchedHistory(items=[])
 
 
 @router.get(
