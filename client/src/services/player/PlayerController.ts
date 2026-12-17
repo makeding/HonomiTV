@@ -809,19 +809,22 @@ class PlayerController {
 
                     // MMT/TLV 録画ファイルでは、FFmpeg / tsreadex を通さず元ファイルをそのまま mpegts.js に渡す画質を追加する
                     if (is_mmts_recorded_video === true) {
-                        qualities.push({
-                            name: PlayerController.PASSTHROUGH_PRIMARY_QUALITY_NAME,
-                            type: 'tlv',
-                            url: `${streaming_api_base_url}/raw-mmts/mpegts`,
-                            tlv: {
-                                fileSize: player_store.recorded_program.recorded_video.file_size,
-                            },
-                        });
+                        if (is_recording_chase_playback === false) {
+                            qualities.push({
+                                name: PlayerController.PASSTHROUGH_PRIMARY_QUALITY_NAME,
+                                type: 'tlv',
+                                url: `${streaming_api_base_url}/raw-mmts/mpegts`,
+                                tlv: {
+                                    fileSize: player_store.recorded_program.recorded_video.file_size,
+                                },
+                            });
+                        }
                         const session_id = crypto.randomUUID().split('-')[0];
                         qualities.push({
                             name: PlayerController.MMT_HLS_QUALITY_NAME,
                             type: 'hls',
-                            url: `${streaming_api_base_url}/copy/playlist?session_id=${session_id}&type=master`,
+                            url: `${streaming_api_base_url}/copy/playlist?session_id=${session_id}&type=master` +
+                                `${is_recording_chase_playback === true ? '&recording=1' : ''}`,
                         });
                     }
 
@@ -878,8 +881,9 @@ class PlayerController {
                         // 画質プロファイルに記載の画質ではなく、指定された（前回再生時の）画質を使ってレジュームする
                         default_quality = options.default_quality;
                     } else if (is_mmts_recorded_video === true) {
-                        // MMT/TLV は録画状態に関係なく raw 直通再生を既定にする
-                        default_quality = PlayerController.PASSTHROUGH_PRIMARY_QUALITY_NAME;
+                        // 録画中は伸長するファイルに対応する HLS を使う
+                        default_quality = is_recording_chase_playback === true ?
+                            PlayerController.MMT_HLS_QUALITY_NAME : PlayerController.PASSTHROUGH_PRIMARY_QUALITY_NAME;
                     } else if (is_mpegts_passthrough_available === true) {
                         // 変換済み MPEG-TS 録画は、再エンコードを行わない画質を既定にする
                         default_quality = PlayerController.MPEGTS_PASSTHROUGH_QUALITY_NAME;
@@ -891,8 +895,10 @@ class PlayerController {
                             '1080p (60fps)' : this.quality_profile.video_streaming_quality;
                     }
                     // MMT/TLV 以外の録画番組で raw 直通画質のレジューム情報が残っている場合は通常画質に戻す
-                    if (default_quality === PlayerController.PASSTHROUGH_PRIMARY_QUALITY_NAME && is_mmts_recorded_video === false) {
-                        default_quality = this.quality_profile.video_streaming_quality;
+                    if (default_quality === PlayerController.PASSTHROUGH_PRIMARY_QUALITY_NAME &&
+                        (is_mmts_recorded_video === false || is_recording_chase_playback === true)) {
+                        default_quality = is_mmts_recorded_video === true ?
+                            PlayerController.MMT_HLS_QUALITY_NAME : this.quality_profile.video_streaming_quality;
                     }
                     // 利用できない直通画質がレジューム情報として持ち越された場合は通常画質に戻す
                     if (
