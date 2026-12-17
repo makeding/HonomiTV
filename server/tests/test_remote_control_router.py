@@ -331,3 +331,48 @@ class RemoteControlRouterAsyncTest(unittest.IsolatedAsyncioTestCase):
             'command_id': response.command_id,
             'command': {'type': 'SeekTo', 'position_seconds': 930.5},
         })
+
+    async def test_playback_options_and_data_broadcast_commands_are_accepted_and_forwarded(self) -> None:
+        """音声切替・字幕・再生速度・L字クロップ・データ放送コマンドを検証・転送する。"""
+
+        remote_command_adapter = TypeAdapter(schemas.RemoteCommand)
+        for simple_type in ('CycleAudioTrack', 'ToggleSubtitle', 'CycleSubtitleLanguage', 'CyclePlaybackSpeed', 'ToggleLCrop'):
+            command = remote_command_adapter.validate_python({'type': simple_type})
+            self.assertEqual(command.type, simple_type)
+
+        speed_cmd = remote_command_adapter.validate_python({'type': 'SetPlaybackSpeed', 'speed': 1.5})
+        self.assertEqual(speed_cmd.type, 'SetPlaybackSpeed')
+        self.assertEqual(speed_cmd.speed, 1.5)
+        with self.assertRaises(ValidationError):
+            remote_command_adapter.validate_python({'type': 'SetPlaybackSpeed', 'speed': 0})
+        with self.assertRaises(ValidationError):
+            remote_command_adapter.validate_python({'type': 'SetPlaybackSpeed', 'speed': 5.0})
+
+        for key in ('data', 'red', 'green', 'yellow', 'blue', 'up', 'down', 'left', 'right', 'enter', 'back'):
+            db_cmd = remote_command_adapter.validate_python({'type': 'DataBroadcastKey', 'key': key})
+            self.assertEqual(db_cmd.type, 'DataBroadcastKey')
+            self.assertEqual(db_cmd.key, key)
+        with self.assertRaises(ValidationError):
+            remote_command_adapter.validate_python({'type': 'DataBroadcastKey', 'key': 'invalid'})
+
+        websocket = AsyncMock()
+        REMOTE_DEVICE_CONNECTIONS[(1, 'living-room')] = RemoteDeviceConnection(
+            device_id='living-room',
+            device_name='リビング',
+            user_id=1,
+            websocket=websocket,
+        )
+        try:
+            with patch('app.routers.RemoteControlRouter.RemoteVisitor', AsyncMock(return_value=(1, False))):
+                response = await RemoteCommandAPI(
+                    remote_command_adapter.validate_python({'type': 'DataBroadcastKey', 'key': 'red'}),
+                    MagicMock(),
+                    'living-room',
+                )
+            websocket.send_json.assert_awaited_once_with({
+                'type': 'Command',
+                'command_id': response.command_id,
+                'command': {'type': 'DataBroadcastKey', 'key': 'red'},
+            })
+        finally:
+            REMOTE_DEVICE_CONNECTIONS.clear()

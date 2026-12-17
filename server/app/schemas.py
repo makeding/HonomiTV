@@ -617,10 +617,36 @@ class RemoteCommandEnableTemporaryNHKHide(BaseModel):
     type: Literal['EnableTemporaryNHKHide']
     duration_seconds: Literal[1800]
 
+class RemoteCommandCycleAudioTrack(BaseModel):
+    type: Literal['CycleAudioTrack']
+
+class RemoteCommandToggleSubtitle(BaseModel):
+    type: Literal['ToggleSubtitle']
+
+class RemoteCommandCycleSubtitleLanguage(BaseModel):
+    type: Literal['CycleSubtitleLanguage']
+
+class RemoteCommandSetPlaybackSpeed(BaseModel):
+    type: Literal['SetPlaybackSpeed']
+    speed: Annotated[float, Field(gt=0, le=4.0)]
+
+class RemoteCommandCyclePlaybackSpeed(BaseModel):
+    type: Literal['CyclePlaybackSpeed']
+
+class RemoteCommandToggleLCrop(BaseModel):
+    type: Literal['ToggleLCrop']
+
+class RemoteCommandDataBroadcastKey(BaseModel):
+    type: Literal['DataBroadcastKey']
+    key: Literal['data', 'red', 'green', 'yellow', 'blue', 'up', 'down', 'left', 'right', 'enter', 'back']
+
 RemoteCommand = Annotated[
     RemoteCommandOpenLive | RemoteCommandOpenRecording | RemoteCommandPlayback | RemoteCommandSeekRelative |
     RemoteCommandSeekTo | RemoteCommandSkipChapter | RemoteCommandSkipCM | RemoteCommandSetCMSkipMode | RemoteCommandVolume |
-    RemoteCommandEnableTemporaryNHKHide | RemoteCommandSelectSource,
+    RemoteCommandEnableTemporaryNHKHide | RemoteCommandSelectSource |
+    RemoteCommandCycleAudioTrack | RemoteCommandToggleSubtitle | RemoteCommandCycleSubtitleLanguage |
+    RemoteCommandSetPlaybackSpeed | RemoteCommandCyclePlaybackSpeed | RemoteCommandToggleLCrop |
+    RemoteCommandDataBroadcastKey,
     Field(discriminator='type'),
 ]
 
