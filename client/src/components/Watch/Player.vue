@@ -252,6 +252,25 @@ const handleSettingCoverClick = () => {
             @include smartphone-vertical {
                 width: calc(100% - (18px * 2));
             }
+            .dplayer-bar {
+                .dplayer-cm-sections {
+                    position: absolute;
+                    inset: 0;
+                    pointer-events: none;
+                    z-index: 2;
+
+                    .dplayer-cm-section {
+                        position: absolute;
+                        top: 0;
+                        bottom: 0;
+                        background: rgba(15, 13, 18, 0.65);
+                        box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.35), inset -1px 0 0 rgba(255, 255, 255, 0.35);
+                    }
+                }
+                .dplayer-played .dplayer-thumb {
+                    z-index: 3;
+                }
+            }
         }
         .dplayer-icons {
             bottom: auto !important;

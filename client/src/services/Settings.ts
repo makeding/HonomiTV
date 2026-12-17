@@ -287,6 +287,23 @@ class Settings {
 
 
     /**
+     * 視聴履歴をすべて削除する
+     * @return 成功した場合は true
+     */
+    static async deleteAllWatchedHistory(): Promise<boolean> {
+        if (Utils.getAccessToken() === null) {
+            return false;
+        }
+        const response = await APIClient.delete('/settings/client/watched-history');
+        if (response.type === 'error') {
+            console.warn('Failed to delete all watched history on server. Skip syncing.');
+            return false;
+        }
+        return true;
+    }
+
+
+    /**
      * サーバー設定を取得する
      * @return サーバー設定 (取得に失敗した場合は null)
      */

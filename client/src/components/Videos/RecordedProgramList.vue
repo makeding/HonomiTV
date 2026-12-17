@@ -46,6 +46,7 @@
                     <span class="text-primary">もっと見る</span>
                     <Icon icon="fluent:chevron-right-12-regular" width="18px" class="ml-1 text-text-darken-1" style="margin: 0px -4px;" />
                 </v-btn>
+                <slot name="actions"></slot>
             </div>
         </div>
         <slot name="after-header"></slot>

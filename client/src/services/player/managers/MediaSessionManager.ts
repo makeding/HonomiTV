@@ -4,7 +4,7 @@ import DPlayer from 'dplayer';
 
 import router from '@/router';
 import PlayerManager from '@/services/player/PlayerManager';
-import Videos from '@/services/Videos';
+import Videos, { type IRecordedProgram } from '@/services/Videos';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
 import Utils from '@/utils';
@@ -27,6 +27,17 @@ class MediaSessionManager implements PlayerManager {
 
     // 破棄済みかどうか
     private destroyed = false;
+
+    // 再生中の録画番組に対する前後のシリーズ番組キャッシュ
+    private adjacent_episodes_cache: {
+        video_id: number;
+        previous: IRecordedProgram | null;
+        next: IRecordedProgram | null;
+    } | null = null;
+    private adjacent_episodes_promise: Promise<{
+        previous: IRecordedProgram | null;
+        next: IRecordedProgram | null;
+    }> | null = null;
 
     /**
      * コンストラクタ
@@ -126,7 +137,16 @@ class MediaSessionManager implements PlayerManager {
                 await router.push({path: `/tv/watch/${channels_store.channel.previous.display_channel_id}`});
             // ビデオ視聴: シリーズ番組の前の話数に切り替え
             } else {
-                // TODO: 未実装
+                const previous_program = await this.getAdjacentEpisode('previous');
+                if (this.destroyed === true || previous_program === null) {
+                    return;
+                }
+                navigator.mediaSession.metadata = new MediaMetadata({
+                    title: previous_program.title,
+                    artist: previous_program.series_title ?? previous_program.title,
+                    artwork: [{src: Videos.getThumbnailURL(previous_program), sizes: '480x270', type: 'image/webp'}],
+                });
+                await router.push({path: `/videos/watch/${previous_program.id}`});
             }
         });
         // 次のトラックに移動
@@ -142,7 +162,16 @@ class MediaSessionManager implements PlayerManager {
                 await router.push({path: `/tv/watch/${channels_store.channel.next.display_channel_id}`});
             // ビデオ視聴: シリーズ番組の次の話数に切り替え
             } else {
-                // TODO: 未実装
+                const next_program = await this.getAdjacentEpisode('next');
+                if (this.destroyed === true || next_program === null) {
+                    return;
+                }
+                navigator.mediaSession.metadata = new MediaMetadata({
+                    title: next_program.title,
+                    artist: next_program.series_title ?? next_program.title,
+                    artwork: [{src: Videos.getThumbnailURL(next_program), sizes: '480x270', type: 'image/webp'}],
+                });
+                await router.push({path: `/videos/watch/${next_program.id}`});
             }
         });
         // Picture-in-Picture モードに切り替える (Chrome 120 以降のみ対応)
@@ -160,6 +189,76 @@ class MediaSessionManager implements PlayerManager {
         }
 
         console.log('[MediaSessionManager] Initialized.');
+    }
+
+
+    /**
+     * 再生中の録画番組に対する前後のシリーズ番組を取得する
+     * @param direction 取得方向 ('previous': 前の話数, 'next': 次の話数)
+     * @returns 前後の録画番組 (見つからない場合は null)
+     */
+    private async getAdjacentEpisode(direction: 'previous' | 'next'): Promise<IRecordedProgram | null> {
+        const player_store = usePlayerStore();
+        const current_program = player_store.recorded_program;
+        if (!current_program || current_program.id < 0 || player_store.is_offline_playback === true) {
+            return null;
+        }
+
+        if (this.adjacent_episodes_cache !== null && this.adjacent_episodes_cache.video_id === current_program.id) {
+            return direction === 'previous' ? this.adjacent_episodes_cache.previous : this.adjacent_episodes_cache.next;
+        }
+
+        if (this.adjacent_episodes_promise === null) {
+            const target_video_id = current_program.id;
+            this.adjacent_episodes_promise = (async () => {
+                const episodes: IRecordedProgram[] = [];
+                const seen_ids = new Set<number>();
+                let page = 1;
+                let total = Infinity;
+                let current_index = -1;
+
+                while (episodes.length < total) {
+                    const result = await Videos.fetchRelatedVideos(target_video_id, 'strict', false, 'asc', page);
+                    if (result === null || result.recorded_programs.length === 0) {
+                        break;
+                    }
+                    total = result.total;
+                    for (const program of result.recorded_programs) {
+                        if (seen_ids.has(program.id)) {
+                            continue;
+                        }
+                        seen_ids.add(program.id);
+                        episodes.push(program);
+                    }
+                    current_index = episodes.findIndex((program) => program.id === target_video_id);
+                    // 現在再生中の話数が見つかり、かつ次の話数も取得済みであれば以降のページ取得は不要
+                    if (current_index !== -1 && (current_index < episodes.length - 1 || episodes.length >= total)) {
+                        break;
+                    }
+                    page += 1;
+                }
+
+                const adjacent = current_index === -1 ? {
+                    previous: null,
+                    next: null,
+                } : {
+                    previous: current_index > 0 ? episodes[current_index - 1] : null,
+                    next: current_index < episodes.length - 1 ? episodes[current_index + 1] : null,
+                };
+                if (this.destroyed === false) {
+                    this.adjacent_episodes_cache = {
+                        video_id: target_video_id,
+                        ...adjacent,
+                    };
+                }
+                return adjacent;
+            })().finally(() => {
+                this.adjacent_episodes_promise = null;
+            });
+        }
+
+        const adjacent = await this.adjacent_episodes_promise;
+        return direction === 'previous' ? adjacent.previous : adjacent.next;
     }
 
 
@@ -233,6 +332,8 @@ class MediaSessionManager implements PlayerManager {
 
         // 破棄済みかどうかのフラグを立てる
         this.destroyed = true;
+        this.adjacent_episodes_cache = null;
+        this.adjacent_episodes_promise = null;
 
         console.log('[MediaSessionManager] Destroyed.');
     }

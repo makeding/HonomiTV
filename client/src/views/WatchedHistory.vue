@@ -23,7 +23,40 @@
                         :emptyMessage="'まだ視聴履歴がありません。'"
                         :emptySubMessage="['録画番組を30秒以上みると、', '視聴履歴に追加されます。']"
                         :forWatchedHistory="true"
-                        @update:page="updatePage" />
+                        @update:page="updatePage">
+                        <template #actions>
+                            <v-btn
+                                v-if="settingsStore.settings.watched_history.length > 0"
+                                color="background-lighten-2"
+                                variant="flat"
+                                class="watched-history__clear-button"
+                                @click="is_clear_dialog_open = true">
+                                <Icon icon="fluent:delete-20-regular" width="18px" height="18px" />
+                                <span class="ml-1">すべて削除</span>
+                            </v-btn>
+                        </template>
+                    </RecordedProgramList>
+                    <v-dialog v-model="is_clear_dialog_open" max-width="460">
+                        <v-card>
+                            <v-card-title class="d-flex justify-center pt-6 font-weight-bold">
+                                視聴履歴をすべて削除しますか？
+                            </v-card-title>
+                            <v-card-text class="pt-2 pb-0">
+                                これまでの視聴履歴がすべて削除されます。録画番組ファイル自体は削除されません。
+                            </v-card-text>
+                            <v-card-actions class="pt-4 px-6 pb-6">
+                                <v-spacer />
+                                <v-btn color="text" variant="text" :disabled="is_clearing" @click="is_clear_dialog_open = false">
+                                    <Icon icon="fluent:dismiss-16-filled" width="18px" height="18px" />
+                                    <span class="ml-1">キャンセル</span>
+                                </v-btn>
+                                <v-btn class="px-3" color="error" variant="flat" :loading="is_clearing" @click="clearWatchedHistory">
+                                    <Icon icon="fluent:delete-16-regular" width="18px" height="18px" />
+                                    <span class="ml-1">すべて削除</span>
+                                </v-btn>
+                            </v-card-actions>
+                        </v-card>
+                    </v-dialog>
                 </div>
             </div>
         </main>
@@ -39,6 +72,7 @@ import HeaderBar from '@/components/HeaderBar.vue';
 import Navigation from '@/components/Navigation.vue';
 import SPHeaderBar from '@/components/SPHeaderBar.vue';
 import RecordedProgramList from '@/components/Videos/RecordedProgramList.vue';
+import Message from '@/message';
 import { IRecordedProgram } from '@/services/Videos';
 import Videos from '@/services/Videos';
 import useSettingsStore from '@/stores/SettingsStore';
@@ -56,6 +90,28 @@ const is_loading = ref(true);
 
 // 現在のページ番号
 const current_page = ref(1);
+
+// 視聴履歴全削除確認ダイアログ
+const is_clear_dialog_open = ref(false);
+const is_clearing = ref(false);
+
+// 視聴履歴をすべて削除
+const clearWatchedHistory = async () => {
+    if (is_clearing.value) return;
+    is_clearing.value = true;
+    try {
+        const success = await settingsStore.deleteAllWatchedHistory();
+        if (success === false) {
+            Message.error('視聴履歴の削除に失敗しました。');
+            return;
+        }
+        current_page.value = 1;
+        is_clear_dialog_open.value = false;
+        Message.success('視聴履歴をすべて削除しました。');
+    } finally {
+        is_clearing.value = false;
+    }
+};
 
 // 録画番組を取得
 const fetchPrograms = async () => {
@@ -153,6 +209,16 @@ onMounted(async () => {
     @include smartphone-vertical {
         padding: 16px 8px !important;
         padding-top: 8px !important;
+    }
+}
+
+.watched-history__clear-button {
+    margin-bottom: 12px;
+    font-size: 14px;
+    letter-spacing: 0.04em;
+    @include smartphone-vertical {
+        margin-bottom: 6px;
+        font-size: 13px;
     }
 }
 

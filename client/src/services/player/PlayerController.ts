@@ -533,8 +533,7 @@ class PlayerController {
         }
 
         // CM 区間からハイライトマーカーを作成する
-        // TODO: DPlayer のマーカー機能はまともに実装されていないため、将来的にはレコーダーのように CM 区間のシークバーを
-        // 暗くした上で CM 区間を自動スキップできるようにしたい
+        // 実際のシークバー上の CM 区間ハイライト描画は DPlayer 初期化後に renderCMSeekbarSections() で行う
         const highlights: Array<{text: string, time: number}> = [];
         if (this.playback_mode === 'Video' && player_store.recorded_program?.recorded_video?.cm_sections) {
             const cm_sections = player_store.recorded_program.recorded_video.cm_sections;
@@ -1407,6 +1406,11 @@ class PlayerController {
         // 上書き元のコードは https://github.com/tsukumijima/DPlayer/blob/v1.30.2/src/ts/controller.ts#L397-L405 にある
         this.player.controller.setAutoHide = (time: number) => {};
 
+        // ビデオ視聴時はシークバー上に CM 区間を視覚的に表示する
+        if (this.playback_mode === 'Video') {
+            this.renderCMSeekbarSections();
+        }
+
         // DPlayer に動画再生系のイベントハンドラーを登録する
         if (!(this.playback_mode === 'Live' && channels_store.channel.current.is_datachannel === true)) {
             this.setupVideoPlaybackHandler();
@@ -1703,6 +1707,40 @@ class PlayerController {
         }
 
         console.log('\u001b[31m[PlayerController] Initialized.');
+    }
+
+
+    /**
+     * ビデオ視聴時、DPlayer のシークバー上に CM 区間を描画する
+     */
+    private renderCMSeekbarSections(): void {
+        if (this.player === null) return;
+        const player_store = usePlayerStore();
+        const recorded_video = player_store.recorded_program?.recorded_video;
+        if (!recorded_video) return;
+
+        const bar_element = this.player.container.querySelector<HTMLDivElement>('.dplayer-bar');
+        if (bar_element === null) return;
+
+        // 既存の CM 区間要素があれば除去して冪等に再描画する
+        bar_element.querySelector('.dplayer-cm-sections')?.remove();
+
+        const segments = RecordedCMSkipManager.getCMSeekbarSegments(
+            recorded_video.cm_sections,
+            recorded_video.duration,
+        );
+        if (segments.length === 0) return;
+
+        const container = document.createElement('div');
+        container.className = 'dplayer-cm-sections';
+        for (const segment of segments) {
+            const segment_element = document.createElement('div');
+            segment_element.className = 'dplayer-cm-section';
+            segment_element.style.left = `${segment.left_percent}%`;
+            segment_element.style.width = `${segment.width_percent}%`;
+            container.appendChild(segment_element);
+        }
+        bar_element.appendChild(container);
     }
 
 

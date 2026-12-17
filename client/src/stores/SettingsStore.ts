@@ -689,6 +689,21 @@ const useSettingsStore = defineStore('settings', {
         },
 
         /**
+         * 視聴履歴をすべて削除する
+         * @returns 成功した場合は true
+         */
+        async deleteAllWatchedHistory(): Promise<boolean> {
+            if (this.settings.sync_settings === true && Utils.getAccessToken() !== null) {
+                const success = await Settings.deleteAllWatchedHistory();
+                if (success === false) {
+                    return false;
+                }
+            }
+            this.settings.watched_history = [];
+            return true;
+        },
+
+        /**
          * ログイン時かつ同期が有効な場合、サーバーに保存されている設定データをこのクライアントに同期する
          * @param force ログイン中なら同期が有効かに関わらず実行する (デフォルト: false)
          */

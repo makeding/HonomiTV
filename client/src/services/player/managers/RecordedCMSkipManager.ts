@@ -144,7 +144,7 @@ class RecordedCMSkipManager implements PlayerManager {
      * @param duration 録画時間（秒）
      * @returns 正規化済み CM 区間
      */
-    private static normalizeCMSections(
+    public static normalizeCMSections(
         cm_sections: IRecordedVideo['cm_sections'],
         duration: number,
     ): CMSection[] {
@@ -178,6 +178,29 @@ class RecordedCMSkipManager implements PlayerManager {
             merged_sections.push({...section});
         }
         return merged_sections;
+    }
+
+
+    /**
+     * シークバー描画向けに、正規化済み CM 区間の開始位置・幅 (%) を算出する
+     * @param cm_sections CM 区間
+     * @param duration 録画時間（秒）
+     * @returns シークバー上の CM 区間リスト
+     */
+    public static getCMSeekbarSegments(
+        cm_sections: IRecordedVideo['cm_sections'],
+        duration: number,
+    ): Array<{ start_time: number; end_time: number; left_percent: number; width_percent: number }> {
+        const normalized_sections = RecordedCMSkipManager.normalizeCMSections(cm_sections, duration);
+        if (normalized_sections.length === 0) {
+            return [];
+        }
+        return normalized_sections.map((section) => ({
+            start_time: section.start_time,
+            end_time: section.end_time,
+            left_percent: (section.start_time / duration) * 100,
+            width_percent: ((section.end_time - section.start_time) / duration) * 100,
+        }));
     }
 
 
