@@ -54,7 +54,7 @@ const stubs = {
     'v-menu': {
         props: ['modelValue', 'target', 'location', 'closeOnContentClick', 'persistent', 'noClickAnimation', 'offset', 'transition'],
         emits: ['update:modelValue'],
-        template: '<div v-if="modelValue" class="v-menu-stub"><slot /></div>',
+        template: '<div class="v-menu-wrapper-stub"><slot name="activator" :props="{}" /><div v-if="modelValue !== false" class="v-menu-stub"><slot /></div></div>',
     },
     'v-list': {template: '<div class="v-list-stub"><slot /></div>'},
     'v-list-item': {
@@ -555,6 +555,70 @@ describe('RemoteDeviceDialog', () => {
         } finally {
             nhkWrapper.unmount();
             act2.remove();
+        }
+    });
+
+    it('sends audio, subtitle, speed, L-crop, and data broadcast commands from playback controls', async () => {
+        const {wrapper, activator} = await openDialogWithDevices([
+            createDevice({
+                content_type: 'Recorded',
+                title: 'テスト録画',
+                audio_mode: 'SUB',
+                is_subtitle_enabled: true,
+                subtitle_language_id: 1,
+                subtitle_languages: [
+                    {id: 1, display_name: '日本語'},
+                    {id: 2, display_name: '英語'},
+                ],
+                playback_rate: 1.25,
+                can_change_speed: true,
+                is_l_crop_enabled: true,
+                is_data_broadcasting_available: true,
+                is_data_broadcasting_active: false,
+            }),
+        ]);
+        try {
+            const audioBtn = wrapper.get('button[aria-label^="音声切替"]');
+            expect(audioBtn.text()).toContain('副音声');
+            await audioBtn.trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'CycleAudioTrack'});
+
+            await wrapper.get('button[aria-label="字幕を切り替え"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'ToggleSubtitle'});
+
+            const subLangBtn = wrapper.get('button[aria-label="字幕言語を切り替え"]');
+            expect(subLangBtn.text()).toContain('日本語');
+            await subLangBtn.trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'CycleSubtitleLanguage'});
+
+            const speedBtn = wrapper.get('button[aria-label="再生速度を変更"]');
+            expect(speedBtn.text()).toContain('1.25x');
+
+            await wrapper.get('button[aria-label="L字クロップを切り替え"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'ToggleLCrop'});
+
+            await wrapper.get('button[aria-label="dボタン"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'DataBroadcastKey', key: 'data'});
+
+            await wrapper.get('.remote-device-menu__data-broadcast-toggle').trigger('click');
+            for (const [label, key] of [
+                ['青ボタン', 'blue'],
+                ['赤ボタン', 'red'],
+                ['緑ボタン', 'green'],
+                ['黄ボタン', 'yellow'],
+                ['上', 'up'],
+                ['下', 'down'],
+                ['左', 'left'],
+                ['右', 'right'],
+                ['決定', 'enter'],
+                ['戻る', 'back'],
+            ] as const) {
+                await wrapper.get(`button[aria-label="${label}"]`).trigger('click');
+                expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'DataBroadcastKey', key});
+            }
+        } finally {
+            wrapper.unmount();
+            activator.remove();
         }
     });
 });

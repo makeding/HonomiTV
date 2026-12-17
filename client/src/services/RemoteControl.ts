@@ -9,6 +9,24 @@ export interface IRemoteDevice {
     state: Record<string, unknown> | null;
 }
 
+export type RemoteDataBroadcastKey =
+    | 'data'
+    | 'red'
+    | 'green'
+    | 'yellow'
+    | 'blue'
+    | 'up'
+    | 'down'
+    | 'left'
+    | 'right'
+    | 'enter'
+    | 'back';
+
+export interface IRemoteSubtitleLanguage {
+    id: number;
+    display_name: string;
+}
+
 export type RemoteCommand =
     | {type: 'SelectSource'; source_id: string;}
     | {type: 'OpenLive'; display_channel_id: string;}
@@ -20,7 +38,14 @@ export type RemoteCommand =
     | {type: 'SkipCM';}
     | {type: 'SetCMSkipMode'; mode: RemoteCMSkipMode;}
     | {type: 'EnableTemporaryNHKHide'; duration_seconds: 1800;}
-    | {type: 'VolumeUp' | 'VolumeDown' | 'VolumeMute';};
+    | {type: 'VolumeUp' | 'VolumeDown' | 'VolumeMute';}
+    | {type: 'CycleAudioTrack';}
+    | {type: 'ToggleSubtitle';}
+    | {type: 'CycleSubtitleLanguage';}
+    | {type: 'SetPlaybackSpeed'; speed: number;}
+    | {type: 'CyclePlaybackSpeed';}
+    | {type: 'ToggleLCrop';}
+    | {type: 'DataBroadcastKey'; key: RemoteDataBroadcastKey;};
 
 export type RemoteCMSkipMode = 'Off' | 'Manual' | 'Auto';
 
@@ -43,7 +68,7 @@ export interface IRemotePlaybackState {
     input_sources?: IRemoteInputSource[];
     source_command_result?: {command_id: string; status: 'Applied' | 'Failed'; error_code?: string;};
     input_signal?: {source_id: string; status: string; reason?: string;};
-    content_type: 'Idle' | 'Live' | 'Recorded' | 'Input';
+    content_type: 'Idle' | 'Live' | 'Recorded' | 'Smb' | 'Input';
     title?: string;
     subtitle?: string;
     artwork_url?: string;
@@ -63,6 +88,14 @@ export interface IRemotePlaybackState {
     chapters?: IRemoteChapter[];
     cm_skip_mode?: RemoteCMSkipMode;
     series_id?: number | null;
+    audio_mode?: 'MAIN' | 'SUB';
+    is_subtitle_enabled?: boolean;
+    subtitle_language_id?: number;
+    subtitle_languages?: IRemoteSubtitleLanguage[];
+    can_change_speed?: boolean;
+    is_l_crop_enabled?: boolean;
+    is_data_broadcasting_available?: boolean;
+    is_data_broadcasting_active?: boolean;
     supports_nhk_exclusion: boolean;
     nhk_exclusion_mode: 'OFF' | 'ON' | 'TEMPORARY';
     nhk_exclusion_expires_at: number | null;

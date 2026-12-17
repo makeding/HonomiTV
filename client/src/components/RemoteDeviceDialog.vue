@@ -129,6 +129,142 @@
                                 <Icon icon="fluent:stop-20-filled" width="22px" />
                             </v-btn>
                         </div>
+                        <div class="remote-device-menu__playback-options">
+                            <v-btn size="x-small" variant="tonal" class="remote-device-menu__option-btn"
+                                :aria-label="`音声切替 (${audioModeLabel})`"
+                                @click="sendControl({type: 'CycleAudioTrack'})">
+                                <Icon icon="fluent:person-voice-20-regular" width="15px" class="mr-1" />
+                                {{ audioModeLabel }}
+                            </v-btn>
+                            <v-btn size="x-small"
+                                :variant="isSubtitleEnabled ? 'tonal' : 'outlined'"
+                                :color="isSubtitleEnabled ? 'primary' : undefined"
+                                class="remote-device-menu__option-btn"
+                                :aria-pressed="isSubtitleEnabled"
+                                aria-label="字幕を切り替え"
+                                @click="sendControl({type: 'ToggleSubtitle'})">
+                                <Icon icon="fluent:subtitles-20-regular" width="15px" class="mr-1" />
+                                字幕
+                            </v-btn>
+                            <v-btn v-if="subtitleLanguages.length >= 2 && isSubtitleEnabled"
+                                size="x-small" variant="outlined" class="remote-device-menu__option-btn"
+                                aria-label="字幕言語を切り替え"
+                                @click="sendControl({type: 'CycleSubtitleLanguage'})">
+                                {{ currentSubtitleLanguageLabel }}
+                            </v-btn>
+                            <v-menu v-if="canChangeSpeed" location="bottom center" :close-on-content-click="true">
+                                <template #activator="{ props: menuProps }">
+                                    <v-btn v-bind="menuProps" size="x-small"
+                                        :variant="currentPlaybackRate !== 1 ? 'tonal' : 'outlined'"
+                                        :color="currentPlaybackRate !== 1 ? 'primary' : undefined"
+                                        class="remote-device-menu__option-btn"
+                                        aria-label="再生速度を変更">
+                                        <Icon icon="fluent:top-speed-20-regular" width="15px" class="mr-1" />
+                                        {{ currentPlaybackRate }}x
+                                    </v-btn>
+                                </template>
+                                <v-list density="compact" bg-color="background-lighten-2" class="remote-device-menu__speed-list">
+                                    <v-list-item v-for="speed in PLAYBACK_SPEED_OPTIONS" :key="speed"
+                                        :active="currentPlaybackRate === speed" color="primary"
+                                        @click="sendControl({type: 'SetPlaybackSpeed', speed})">
+                                        <v-list-item-title>{{ speed }}x</v-list-item-title>
+                                    </v-list-item>
+                                </v-list>
+                            </v-menu>
+                            <v-btn size="x-small"
+                                :variant="isLCropEnabled ? 'tonal' : 'outlined'"
+                                :color="isLCropEnabled ? 'primary' : undefined"
+                                class="remote-device-menu__option-btn"
+                                :aria-pressed="isLCropEnabled"
+                                aria-label="L字クロップを切り替え"
+                                @click="sendControl({type: 'ToggleLCrop'})">
+                                <Icon icon="fluent:crop-20-regular" width="15px" class="mr-1" />
+                                L字
+                            </v-btn>
+                        </div>
+                        <div v-if="isDataBroadcastingSectionVisible" class="remote-device-menu__data-broadcast">
+                            <div class="remote-device-menu__data-broadcast-bar">
+                                <button type="button" class="remote-device-menu__data-broadcast-toggle"
+                                    :aria-expanded="isDataBroadcastingExpanded"
+                                    @click="isDataBroadcastingExpanded = !isDataBroadcastingExpanded">
+                                    <span class="remote-device-menu__data-broadcast-toggle-left">
+                                        <span>データ放送</span>
+                                        <span v-if="isDataBroadcastingActive" class="remote-device-menu__data-broadcast-badge">
+                                            表示中
+                                        </span>
+                                    </span>
+                                    <Icon icon="fluent:chevron-down-20-regular" width="16px"
+                                        class="remote-device-menu__data-broadcast-chevron"
+                                        :class="{'remote-device-menu__data-broadcast-chevron--expanded': isDataBroadcastingExpanded}" />
+                                </button>
+                                <v-btn size="small" :variant="isDataBroadcastingActive ? 'flat' : 'tonal'" color="primary"
+                                    class="remote-device-menu__data-broadcast-d-btn"
+                                    :disabled="isDataBroadcastingAvailable === false"
+                                    aria-label="dボタン"
+                                    @click="sendControl({type: 'DataBroadcastKey', key: 'data'})">
+                                    d
+                                </v-btn>
+                            </div>
+                            <v-expand-transition>
+                                <div v-show="isDataBroadcastingExpanded" class="remote-device-menu__data-broadcast-panel">
+                                    <div class="remote-device-menu__color-keys">
+                                        <v-btn v-for="colorKey in DATA_BROADCAST_COLOR_KEYS" :key="colorKey.key"
+                                            size="x-small" variant="tonal"
+                                            class="remote-device-menu__color-key"
+                                            :class="`remote-device-menu__color-key--${colorKey.key}`"
+                                            :disabled="isDataBroadcastingAvailable === false"
+                                            :aria-label="`${colorKey.label}ボタン`"
+                                            @click="sendControl({type: 'DataBroadcastKey', key: colorKey.key})">
+                                            {{ colorKey.label }}
+                                        </v-btn>
+                                    </div>
+                                    <div class="remote-device-menu__dpad-row">
+                                        <div class="remote-device-menu__dpad">
+                                            <span class="remote-device-menu__dpad-spacer" />
+                                            <v-btn icon size="x-small" variant="tonal" aria-label="上"
+                                                :disabled="isDataBroadcastingAvailable === false"
+                                                @click="sendControl({type: 'DataBroadcastKey', key: 'up'})">
+                                                <Icon icon="fluent:chevron-up-20-filled" width="18px" />
+                                            </v-btn>
+                                            <span class="remote-device-menu__dpad-spacer" />
+                                            <v-btn icon size="x-small" variant="tonal" aria-label="左"
+                                                :disabled="isDataBroadcastingAvailable === false"
+                                                @click="sendControl({type: 'DataBroadcastKey', key: 'left'})">
+                                                <Icon icon="fluent:chevron-left-20-filled" width="18px" />
+                                            </v-btn>
+                                            <v-btn size="x-small" variant="tonal" color="primary"
+                                                class="remote-device-menu__dpad-enter" aria-label="決定"
+                                                :disabled="isDataBroadcastingAvailable === false"
+                                                @click="sendControl({type: 'DataBroadcastKey', key: 'enter'})">
+                                                決定
+                                            </v-btn>
+                                            <v-btn icon size="x-small" variant="tonal" aria-label="右"
+                                                :disabled="isDataBroadcastingAvailable === false"
+                                                @click="sendControl({type: 'DataBroadcastKey', key: 'right'})">
+                                                <Icon icon="fluent:chevron-right-20-filled" width="18px" />
+                                            </v-btn>
+                                            <span class="remote-device-menu__dpad-spacer" />
+                                            <v-btn icon size="x-small" variant="tonal" aria-label="下"
+                                                :disabled="isDataBroadcastingAvailable === false"
+                                                @click="sendControl({type: 'DataBroadcastKey', key: 'down'})">
+                                                <Icon icon="fluent:chevron-down-20-filled" width="18px" />
+                                            </v-btn>
+                                            <span class="remote-device-menu__dpad-spacer" />
+                                        </div>
+                                        <v-btn size="small" variant="outlined" class="remote-device-menu__dpad-back"
+                                            aria-label="戻る"
+                                            :disabled="isDataBroadcastingAvailable === false"
+                                            @click="sendControl({type: 'DataBroadcastKey', key: 'back'})">
+                                            <Icon icon="fluent:arrow-reply-20-regular" width="16px" class="mr-1" />
+                                            戻る
+                                        </v-btn>
+                                    </div>
+                                    <div v-if="isDataBroadcastingAvailable === false" class="remote-device-menu__hint">
+                                        この番組ではデータ放送を利用できません。
+                                    </div>
+                                </div>
+                            </v-expand-transition>
+                        </div>
                         <div class="remote-device-menu__cm-skip" :class="{'remote-device-menu__cm-skip--disabled': cmSkipMode === null}">
                             <div class="remote-device-menu__cm-skip-bar">
                                 <button type="button" class="remote-device-menu__cm-skip-toggle"
@@ -313,6 +449,7 @@ import RemoteControl, {
     type IRemotePlaybackState,
     type RemoteCMSkipMode,
     type RemoteCommand,
+    type RemoteDataBroadcastKey,
 } from '@/services/RemoteControl';
 import {
     remoteDeviceActivatorElement,
@@ -355,12 +492,22 @@ const CM_SKIP_MODE_LABELS: {mode: RemoteCMSkipMode; label: string;}[] = [
     {mode: 'Auto', label: '自動'},
 ];
 
+const PLAYBACK_SPEED_OPTIONS = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0] as const;
+
+const DATA_BROADCAST_COLOR_KEYS: {key: Extract<RemoteDataBroadcastKey, 'blue' | 'red' | 'green' | 'yellow'>; label: string;}[] = [
+    {key: 'blue', label: '青'},
+    {key: 'red', label: '赤'},
+    {key: 'green', label: '緑'},
+    {key: 'yellow', label: '黄'},
+];
+
 const settingsStore = useSettingsStore();
 const route = useRoute();
 const router = useRouter();
 const isOpen = ref(false);
 const isLoading = ref(false);
 const isCMSkipExpanded = ref(false);
+const isDataBroadcastingExpanded = ref(false);
 const isInputSourcesExpanded = ref(false);
 const sourcePending = ref(false);
 const sourceFeedback = ref('');
@@ -412,6 +559,7 @@ function sourceStateLabel(source: IRemoteInputSource): string {
     switch (selectedPlaybackState.value.content_type) {
         case 'Live': return 'ライブ再生中';
         case 'Recorded': return '録画再生中';
+        case 'Smb': return 'SMB 再生中';
         default: return '表示中';
     }
 }
@@ -430,7 +578,8 @@ function inputSignalSummary(signal: IRemotePlaybackState['input_signal']): strin
 
 const isMediaPlaybackActive = computed(() =>
     selectedPlaybackState.value.content_type === 'Live' ||
-    selectedPlaybackState.value.content_type === 'Recorded',
+    selectedPlaybackState.value.content_type === 'Recorded' ||
+    selectedPlaybackState.value.content_type === 'Smb',
 );
 
 const nowPlayingSectionLabel = computed(() => {
@@ -438,9 +587,34 @@ const nowPlayingSectionLabel = computed(() => {
         case 'Idle': return '待機中';
         case 'Input': return '外部入力を表示中';
         case 'Live': return 'ライブ再生中';
+        case 'Smb': return 'SMB 動画を再生中';
         default: return '録画番組を再生中';
     }
 });
+
+const audioModeLabel = computed(() =>
+    selectedPlaybackState.value.audio_mode === 'SUB' ? '副音声' : '主音声',
+);
+const isSubtitleEnabled = computed(() => selectedPlaybackState.value.is_subtitle_enabled === true);
+const subtitleLanguages = computed(() => selectedPlaybackState.value.subtitle_languages ?? []);
+const currentSubtitleLanguageLabel = computed(() => {
+    const id = selectedPlaybackState.value.subtitle_language_id ?? 1;
+    const found = subtitleLanguages.value.find((lang) => lang.id === id);
+    return found?.display_name || `第${id}言語`;
+});
+const currentPlaybackRate = computed(() => selectedPlaybackState.value.playback_rate ?? 1.0);
+const canChangeSpeed = computed(() =>
+    selectedPlaybackState.value.can_change_speed === true ||
+    selectedPlaybackState.value.content_type === 'Recorded' ||
+    selectedPlaybackState.value.content_type === 'Smb',
+);
+const isLCropEnabled = computed(() => selectedPlaybackState.value.is_l_crop_enabled === true);
+const isDataBroadcastingAvailable = computed(() => selectedPlaybackState.value.is_data_broadcasting_available);
+const isDataBroadcastingActive = computed(() => selectedPlaybackState.value.is_data_broadcasting_active === true);
+const isDataBroadcastingSectionVisible = computed(() =>
+    selectedPlaybackState.value.content_type === 'Live' ||
+    selectedPlaybackState.value.is_data_broadcasting_available === true,
+);
 
 const nowPlayingTitle = computed(() => {
     if (selectedPlaybackState.value.title) return selectedPlaybackState.value.title;
@@ -1177,6 +1351,163 @@ watch(remoteDeviceMenuOpenRequest, () => {
         align-items: center;
         justify-content: space-evenly;
         padding: 0 10px 6px;
+    }
+
+    &__playback-options {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        padding: 2px 10px 8px;
+    }
+
+    &__option-btn {
+        min-width: 0;
+        padding: 0 8px;
+        font-size: 11px;
+        letter-spacing: 0;
+        text-transform: none;
+    }
+
+    &__speed-list {
+        min-width: 88px;
+    }
+
+    &__data-broadcast {
+        padding: 2px 6px 6px;
+    }
+
+    &__data-broadcast-bar {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 36px;
+    }
+
+    &__data-broadcast-toggle {
+        display: flex;
+        flex: 1 1 auto;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        min-width: 0;
+        min-height: 32px;
+        padding: 4px 6px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: rgb(var(--v-theme-text-darken-1));
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+
+        &:hover {
+            background: rgba(var(--v-theme-text), 0.06);
+        }
+
+        &:focus-visible {
+            outline: 2px solid rgb(var(--v-theme-primary));
+            outline-offset: -2px;
+        }
+    }
+
+    &__data-broadcast-toggle-left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+    }
+
+    &__data-broadcast-badge {
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: rgb(var(--v-theme-primary));
+        color: rgb(var(--v-theme-on-primary));
+        font-size: 11px;
+        font-weight: 500;
+    }
+
+    &__data-broadcast-chevron {
+        flex-shrink: 0;
+        color: rgb(var(--v-theme-text-darken-2));
+        transition: transform 0.2s ease;
+
+        &--expanded {
+            transform: rotate(180deg);
+        }
+    }
+
+    &__data-broadcast-d-btn {
+        flex-shrink: 0;
+        min-width: 40px;
+        font-weight: 700;
+        text-transform: none;
+    }
+
+    &__data-broadcast-panel {
+        padding: 6px 6px 4px;
+    }
+
+    &__color-keys {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+        margin-bottom: 8px;
+    }
+
+    &__color-key {
+        font-weight: 700;
+
+        &--blue {
+            color: #60a5fa;
+        }
+
+        &--red {
+            color: #f87171;
+        }
+
+        &--green {
+            color: #4ade80;
+        }
+
+        &--yellow {
+            color: #facc15;
+        }
+    }
+
+    &__dpad-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+    }
+
+    &__dpad {
+        display: grid;
+        grid-template-columns: repeat(3, 34px);
+        grid-template-rows: repeat(3, 30px);
+        gap: 4px;
+        align-items: center;
+        justify-items: center;
+    }
+
+    &__dpad-spacer {
+        width: 34px;
+        height: 30px;
+    }
+
+    &__dpad-enter {
+        min-width: 34px;
+        padding: 0 4px;
+        font-size: 11px;
+        font-weight: 600;
+    }
+
+    &__dpad-back {
+        flex-shrink: 0;
+        text-transform: none;
     }
 
     &__cm-skip {
