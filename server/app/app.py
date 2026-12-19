@@ -58,6 +58,7 @@ from app.utils.EventLoopBlockDetector import (
 from app.utils.FastAPITaskUtil import repeat_every
 from app.utils.HardwareDevice import InitializeVAAPIHardwareDevices
 from app.utils.JellyfinClient import JellyfinClient
+from app.utils.ServerDiscovery import ServerDiscovery
 from app.utils.TorneClient import TorneClient
 
 
@@ -242,6 +243,14 @@ tortoise.contrib.fastapi.register_tortoise(
 # サーバーの起動時に実行する
 recorded_scan_task: RecordedScanTask | None = None
 capture_scan_task: CaptureScanTask | None = None
+discovery_transport: asyncio.DatagramTransport | None = None
+@app.on_event('startup')
+async def StartServerDiscovery():
+    global discovery_transport
+    discovery_transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+        lambda: ServerDiscovery(CONFIG.server.port), local_addr=('0.0.0.0', 7358), allow_broadcast=True,
+    )
+
 @app.on_event('startup')
 async def Startup():
     global recorded_scan_task
@@ -348,6 +357,11 @@ async def Shutdown():
     if cleanup is True:
         return
     cleanup = True
+
+    global discovery_transport
+    if discovery_transport is not None:
+        discovery_transport.close()
+        discovery_transport = None
 
     # 意図したシャットダウン待機をイベントループ停止として記録しないよう、他の終了処理より先に監視を止める。
     await StopEventLoopBlockDetector()
