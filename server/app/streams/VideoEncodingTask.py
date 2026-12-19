@@ -216,6 +216,50 @@ class VideoEncodingTask:
         return result
 
 
+    def buildFFmpegMMTRemuxOptions(
+        self,
+        mmt_seek_seconds: float,
+        mmt_input_file_path: str,
+    ) -> list[str]:
+        """
+        MMT/TLV 録画ファイルを HWEncC が読み込める MPEG-TS へ再多重化する
+        前段 FFmpeg のオプションを組み立てる
+
+        Args:
+            mmt_seek_seconds (float): MMT/TLV 入力のシーク位置 (秒)
+            mmt_input_file_path (str): MMT/TLV 入力ファイル
+
+        Returns:
+            list[str]: FFmpeg に渡すオプションが連なる配列
+        """
+
+        return [
+            '-f', 'libaribtlv',
+            '-ss', str(mmt_seek_seconds),
+            '-i', mmt_input_file_path,
+            # 実副音声の有無に関係なく第2音声を確保するための無音入力
+            '-f', 'lavfi',
+            '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000',
+            '-map', '0:v:0',
+            '-map', '0:a:0',
+            '-map', '0:a:1?',
+            '-map', '1:a:0',
+            '-ignore_unknown',
+            '-c:v', 'copy',
+            # anullsrc の生 PCM を MPEG-TS に載せ、AAC-LATM 互換性も揃えるため音声のみ AAC へ変換する
+            '-c:a', 'aac',
+            '-aac_coder', 'twoloop',
+            '-ac', '2',
+            '-ab', '192K',
+            '-ar', '48000',
+            # 無限長の無音入力に引かれず、映像の終了で出力を閉じる
+            '-shortest',
+            '-y',
+            '-f', 'mpegts',
+            'pipe:1',
+        ]
+
+
     def buildFFmpegCopyOptions(
         self,
         output_ts_offset: float,
@@ -527,9 +571,10 @@ class VideoEncodingTask:
         # --avhw だと録画マージン区間 -> 本編での解像度切り替えに対応できずクラッシュし、--avsw の場合はエラーこそ出ないがデコードがめちゃくちゃになる問題がある
         # このため苦肉の策として、メタデータ解析時に映像構成がイレギュラーな TS だと事前に検出した上で、それらの録画ファイルの再生時エンコーダーを FFmpeg に固定する
         ## FFmpeg (ソフトウェアデコード/エンコード) + tsreadex (映像 PID 固定化) の構成であれば、解像度変化のある TS も問題なくエンコードできるっぽい
-        # MMT/TLV は libaribtlv 対応 FFmpeg だけが直接入力とランダムシークに対応するため、設定に関わらず FFmpeg を使う
-        if recorded_video.container_format == 'MMT/TLV':
-            ENCODER_TYPE = 'FFmpeg'
+        # MMT/TLV は FFmpeg の場合は libaribtlv 入力で直接エンコードし (copy 含む)、
+        # HWEncC の場合は前段 FFmpeg で MPEG-TS へ再多重化してパイプ接続する
+        is_mmt_ffmpeg_direct = recorded_video.container_format == 'MMT/TLV' and ENCODER_TYPE == 'FFmpeg'
+        is_mmt_hwenc_remux = recorded_video.container_format == 'MMT/TLV' and ENCODER_TYPE != 'FFmpeg'
         if (
             recorded_video.container_format == 'MPEG-TS' and
             recorded_video.has_video_stream_changes is True and
@@ -987,14 +1032,27 @@ class VideoEncodingTask:
                     '-',
                 ]
 
-                # MMT/TLV は FFmpeg が元ファイルを直接開くため、tsreadex と接続用パイプを作らない
+                # MMT/TLV + FFmpeg 直結時のみ前段プロセスと接続用パイプを作らない
                 tsreadex_write_pipe: int | None = None
-                if recorded_video.container_format != 'MMT/TLV':
+                if is_mmt_ffmpeg_direct is False:
                     tsreadex_read_pipe, tsreadex_write_pipe = os.pipe()
 
                 try:
-                    if recorded_video.container_format == 'MMT/TLV':
+                    if is_mmt_ffmpeg_direct is True:
                         pass
+                    elif is_mmt_hwenc_remux is True:
+                        assert tsreadex_write_pipe is not None
+                        mmt_remux_options = self.buildFFmpegMMTRemuxOptions(
+                            mmt_seek_seconds = current_segment.playlist_start_seconds,
+                            mmt_input_file_path = recorded_video.file_path,
+                        )
+                        logging.info(f'{self.video_stream.log_prefix} MMT/TLV remux FFmpeg Commands:\nffmpeg {" ".join(mmt_remux_options)}')
+                        self._tsreadex_process = await asyncio.subprocess.create_subprocess_exec(
+                            LIBRARY_PATH['FFmpeg'], *mmt_remux_options,
+                            stdin = asyncio.subprocess.DEVNULL,
+                            stdout = tsreadex_write_pipe,  # HWEncC に繋ぐ
+                            stderr = asyncio.subprocess.DEVNULL,
+                        )
                     # MPEG-TS を処理する場合で、直前に PAT/PMT を抽出できた場合
                     # PAT/PMT を先頭に加えて tsreadex に入力する
                     elif initial_pat_pmt_data is not None:

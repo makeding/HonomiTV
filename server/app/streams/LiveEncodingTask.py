@@ -238,6 +238,38 @@ class LiveEncodingTask:
         return result
 
 
+    def buildFFmpegMMTRemuxOptions(self) -> list[str]:
+        """
+        Mirakurun から受信した BS4K MMT/TLV を HWEncC が読み込める MPEG-TS へ再多重化する
+        前段 FFmpeg のオプションを組み立てる
+
+        Returns:
+            list[str]: FFmpeg に渡すオプションが連なる配列
+        """
+
+        analyzeduration = round(500000 + (self._retry_count * 200000))
+        max_interleave_delta = round(500 + (self._retry_count * 100))
+        return [
+            '-f', 'libaribtlv',
+            '-analyzeduration', str(analyzeduration),
+            '-i', 'pipe:0',
+            # MMT/TLV では副音声が存在するとは限らず、TTML 字幕は MPEG-TS 出力へ変換できないため映像と音声だけを選ぶ
+            '-map', '0:v:0',
+            '-map', '0:a:0',
+            '-map', '0:a:1?',
+            '-ignore_unknown',
+            '-fflags', 'nobuffer',
+            '-flags', 'low_delay',
+            '-max_delay', '250000',
+            '-max_interleave_delta', f'{max_interleave_delta}K',
+            '-c:v', 'copy',
+            '-c:a', 'copy',
+            '-y',
+            '-f', 'mpegts',
+            'pipe:1',
+        ]
+
+
     def buildFFmpegOptionsForRadio(self) -> list[str]:
         """
         FFmpeg に渡すオプションを組み立てる（ラジオチャンネル向け）
@@ -840,16 +872,16 @@ class LiveEncodingTask:
             )
             self.live_stream.quality = '1080p'
 
-        # Mirakurun の BS4K 普通画質は、Mirakurun 側で MPEG-TS へ変換せず原始 MMT/TLV を FFmpeg へ直接入力する
-        ## libaribtlv を利用できるのは FFmpeg だけなので、サーバー設定が HWEncC でもこの経路では FFmpeg に固定する
+        # Mirakurun の BS4K 普通画質は、Mirakurun 側で MPEG-TS へ変換せず原始 MMT/TLV を受信する
+        ## FFmpeg の場合は libaribtlv 入力で直接エンコードし、HWEncC の場合は前段 FFmpeg で MPEG-TS へ再多重化してパイプ接続する
         is_mmt_live_transcode = (
             BACKEND_TYPE == 'Mirakurun' and
             channel.type == 'BS4K' and
             channel.is_radiochannel is False and
             CONFIG.tv.debug_mode_ts_path is None
         )
-        if is_mmt_live_transcode is True:
-            ENCODER_TYPE = 'FFmpeg'
+        is_mmt_ffmpeg_direct = is_mmt_live_transcode is True and ENCODER_TYPE == 'FFmpeg'
+        is_mmt_hwenc_remux = is_mmt_live_transcode is True and ENCODER_TYPE != 'FFmpeg'
 
         # PSI/SI データアーカイバーを初期化
         ## psisiarc は API リクエストがある度に都度起動される
@@ -930,18 +962,31 @@ class LiveEncodingTask:
                 CONFIG.tv.debug_mode_ts_path
             ]
 
-        # BS4K の MMT/TLV 直入力では tsreadex を使わず、通常の MPEG-TS 入力だけ従来の前処理を起動する
+        # 前段プロセスの起動:
+        ## - 通常の MPEG-TS 入力: tsreadex を起動する
+        ## - BS4K MMT/TLV + HWEncC: libaribtlv 対応 FFmpeg を MPEG-TS 再多重化ラッパーとして起動する
+        ## - BS4K MMT/TLV + FFmpeg: エンコーダー本体が直接 libaribtlv を読むため前段プロセスは起動しない
         tsreadex: asyncio.subprocess.Process | None = None
         tsreadex_read_pipe: int | None = None
-        if is_mmt_live_transcode is False:
+        if is_mmt_ffmpeg_direct is False:
             tsreadex_read_pipe, tsreadex_write_pipe = os.pipe()
             try:
-                tsreadex = await asyncio.subprocess.create_subprocess_exec(
-                    *[LIBRARY_PATH['tsreadex'], *tsreadex_options],
-                    stdin = asyncio.subprocess.PIPE,  # 受信した放送波を書き込む
-                    stdout = tsreadex_write_pipe,  # エンコーダーに繋ぐ
-                    stderr = asyncio.subprocess.DEVNULL,  # 利用しない
-                )
+                if is_mmt_hwenc_remux is True:
+                    mmt_remux_options = self.buildFFmpegMMTRemuxOptions()
+                    logging.info(f'{self.live_stream.log_prefix} MMT/TLV remux FFmpeg Commands:\nffmpeg {" ".join(mmt_remux_options)}')
+                    tsreadex = await asyncio.subprocess.create_subprocess_exec(
+                        *[LIBRARY_PATH['FFmpeg'], *mmt_remux_options],
+                        stdin = asyncio.subprocess.PIPE,  # 受信した MMT/TLV を書き込む
+                        stdout = tsreadex_write_pipe,  # HWEncC に繋ぐ
+                        stderr = asyncio.subprocess.DEVNULL,  # 利用しない
+                    )
+                else:
+                    tsreadex = await asyncio.subprocess.create_subprocess_exec(
+                        *[LIBRARY_PATH['tsreadex'], *tsreadex_options],
+                        stdin = asyncio.subprocess.PIPE,  # 受信した放送波を書き込む
+                        stdout = tsreadex_write_pipe,  # エンコーダーに繋ぐ
+                        stderr = asyncio.subprocess.DEVNULL,  # 利用しない
+                    )
             except BaseException:
                 try:
                     os.close(tsreadex_read_pipe)
@@ -1027,7 +1072,7 @@ class LiveEncodingTask:
                     channel.type,
                     is_fullhd_channel,
                     is_4k_channel,
-                    is_mmt_input = is_mmt_live_transcode,
+                    is_mmt_input = is_mmt_ffmpeg_direct,
                 )
             logging.info(f'{self.live_stream.log_prefix} FFmpeg Commands:\nffmpeg {" ".join(encoder_options)}')
 
@@ -1035,7 +1080,7 @@ class LiveEncodingTask:
             try:
                 encoder = await asyncio.subprocess.create_subprocess_exec(
                     *[LIBRARY_PATH['FFmpeg'], *encoder_options],
-                    stdin = asyncio.subprocess.PIPE if is_mmt_live_transcode is True else tsreadex_read_pipe,
+                    stdin = asyncio.subprocess.PIPE if is_mmt_ffmpeg_direct is True else tsreadex_read_pipe,
                     stdout = asyncio.subprocess.PIPE,  # ストリーム出力
                     stderr = asyncio.subprocess.PIPE,  # ログ出力
                 )
@@ -1296,10 +1341,10 @@ class LiveEncodingTask:
                 assert stream_reader is not None
                 stream_iterator = GetIterator(stream_reader)
 
-                # 通常 TS は tsreadex、BS4K の原始 MMT/TLV は libaribtlv 対応 FFmpeg の標準入力へ直接書き込む
+                # 通常 TS は tsreadex、BS4K MMT/TLV + HWEncC は前段 FFmpeg、BS4K MMT/TLV + FFmpeg はエンコーダー本体の標準入力へ書き込む
                 input_writer = cast(
                     asyncio.StreamWriter,
-                    encoder.stdin if is_mmt_live_transcode is True else cast(asyncio.subprocess.Process, tsreadex).stdin,
+                    encoder.stdin if is_mmt_ffmpeg_direct is True else cast(asyncio.subprocess.Process, tsreadex).stdin,
                 )
                 try:
                     async for chunk in stream_iterator:
