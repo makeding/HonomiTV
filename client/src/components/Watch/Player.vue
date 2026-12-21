@@ -5,6 +5,7 @@
         'watch-player--video': playback_mode === 'Video',
         'watch-player--pure-black': settingsStore.settings.use_pure_black_player_background,
         'watch-player--data-broadcasting': playerStore.is_data_broadcasting_display,
+        'watch-player--setting-panel-open': playerStore.is_player_setting_panel_open,
         'watch-player--net': playback_mode === 'Live' && channelsStore.channel.current.type === 'IPTV',
         'watch-player--standalone-data': playback_mode === 'Live' && channelsStore.channel.current.is_datachannel === true,
     }">
@@ -717,7 +718,9 @@ _::-webkit-full-page-media, _:future, :root .dplayer-subtitle-icon[aria-label='�
     // データ放送中は、BML / video / 字幕の内部レイヤー構成を崩さず、
     // DPlayer 全体を外側の切局・パネルボタンより手前に置く。
     // 右パネルのリモコンは z-index: 20 のため、引き続き最前面に残る。
-    &.watch-player--data-broadcasting .watch-player__dplayer {
+    // 設定パネル表示中は stacking context を解除し、DPlayer 内の .dplayer-setting-box (z-index: 10 / 100)
+    // が外側の .watch-player__button (2 / 3)・.watch-header (5)・スマホ用カバー (50) の背面に回らないようにする。
+    &.watch-player--data-broadcasting:not(.watch-player--setting-panel-open) .watch-player__dplayer {
         position: relative;
         z-index: 1;
     }

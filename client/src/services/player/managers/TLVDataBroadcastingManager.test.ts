@@ -5,11 +5,17 @@ import TLVDataBroadcastingManager from './TLVDataBroadcastingManager';
 import type DPlayer from 'dplayer';
 
 const settings = vi.hoisted(() => ({enable_internet_access_from_data_broadcasting: false}));
+const playerStore = vi.hoisted(() => ({
+    is_data_broadcasting_display: false,
+    is_data_broadcasting_panel_display: false,
+    is_panel_display: false,
+    is_remocon_display: false,
+}));
 vi.mock('dplayer', () => ({default: class {}}));
 vi.mock('libaribhtml5', () => ({}));
 vi.mock('@/services/APIClient', () => ({default: {}}));
 vi.mock('@/stores/ChannelsStore', () => ({default: () => ({})}));
-vi.mock('@/stores/PlayerStore', () => ({default: () => ({})}));
+vi.mock('@/stores/PlayerStore', () => ({default: () => playerStore}));
 vi.mock('@/stores/SettingsStore', () => ({default: () => ({settings})}));
 vi.mock('@/utils', () => ({dayjs: vi.fn()}));
 
@@ -66,5 +72,45 @@ describe('URL-only data broadcasting network notice', () => {
         document.querySelector<HTMLButtonElement>('button')!.click();
         expect(notice).not.toHaveBeenCalled();
         expect(control.show_requested).toBe(true);
+    });
+});
+
+describe('TLV data broadcasting panel and remocon display', () => {
+    beforeEach(() => {
+        playerStore.is_data_broadcasting_display = false;
+        playerStore.is_data_broadcasting_panel_display = false;
+        playerStore.is_panel_display = false;
+        playerStore.is_remocon_display = false;
+        document.body.innerHTML = '<div class="watch-panel__remocon"><div class="remote-control-data-broadcasting"><button data-arib-key-code="20"></button></div></div>';
+    });
+
+    it('does not auto-open the panel or remocon for autostart applications', () => {
+        const manager = new TLVDataBroadcastingManager({} as unknown as DPlayer, 'Live');
+        const control = manager as unknown as {
+            lockPanelForApplication(): void;
+        };
+        control.lockPanelForApplication();
+        expect(playerStore.is_data_broadcasting_display).toBe(true);
+        expect(playerStore.is_data_broadcasting_panel_display).toBe(false);
+        expect(playerStore.is_remocon_display).toBe(false);
+    });
+
+    it('opens the panel and remocon once when launched by the D button and respects manual closing afterwards', () => {
+        const manager = new TLVDataBroadcastingManager({} as unknown as DPlayer, 'Live');
+        const control = manager as unknown as {
+            user_opened_application: boolean;
+            lockPanelForApplication(): void;
+        };
+        control.user_opened_application = true;
+        control.lockPanelForApplication();
+        expect(playerStore.is_data_broadcasting_display).toBe(true);
+        expect(playerStore.is_data_broadcasting_panel_display).toBe(true);
+        expect(playerStore.is_remocon_display).toBe(true);
+
+        playerStore.is_data_broadcasting_panel_display = false;
+        playerStore.is_remocon_display = false;
+        control.lockPanelForApplication();
+        expect(playerStore.is_data_broadcasting_panel_display).toBe(false);
+        expect(playerStore.is_remocon_display).toBe(false);
     });
 });

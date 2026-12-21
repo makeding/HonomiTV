@@ -255,6 +255,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
     private pending_application_key: string | null = null;
     private application_load_abort: AbortController | null = null;
     private show_requested = false;
+    private user_opened_application = false;
     private dispatch_data_key_after_install = false;
     private autostart_scheduled = false;
     private media_plane_adapter: DPlayerMediaPlaneAdapter | null = null;
@@ -550,6 +551,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
         this.active_application_key = null;
         this.pending_application_key = null;
         this.show_requested = false;
+        this.user_opened_application = false;
         this.dispatch_data_key_after_install = false;
         this.autostart_scheduled = false;
         this.host?.resetCaptions();
@@ -896,6 +898,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
                 // ライブの数字キーはデータアプリ表示中だけアプリへ渡し、通常時は既存の換台 UI に任せる。
                 if (remocon_id !== null && (this.playback_mode === 'Live' && this.visible === false)) return;
                 if (key_code === 20 && this.visible === false) {
+                    this.user_opened_application = true;
                     void this.enterApplication();
                     return;
                 }
@@ -1038,6 +1041,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
         this.host?.exitApplication();
         this.active_application_key = null;
         this.pending_application_key = null;
+        this.user_opened_application = false;
         this.dispatch_data_key_after_install = false;
         this.visible = false;
         this.setApplicationInputActive(false);
@@ -1052,13 +1056,19 @@ class TLVDataBroadcastingManager implements PlayerManager {
 
     private lockPanelForApplication(): void {
         const player_store = usePlayerStore();
-        if (this.previous_remocon_display === null) this.previous_remocon_display = player_store.is_remocon_display;
-        // 初めて可視アプリケーションへ入った時だけパネルを開き、ページ遷移のたびにユーザーの手動操作を戻さない。
+        // 初めて可視アプリケーションへ入った時だけパネルやリモコンの状態を切り替え、
+        // ページ遷移や MH-AIT 更新のたびにユーザーの手動操作を戻さない。
         if (player_store.is_data_broadcasting_display === false) {
-            player_store.is_data_broadcasting_panel_display = true;
+            if (this.user_opened_application) {
+                if (this.previous_remocon_display === null) this.previous_remocon_display = player_store.is_remocon_display;
+                player_store.is_data_broadcasting_panel_display = true;
+                player_store.is_remocon_display = true;
+            } else {
+                // 自動起動しただけではパネルやリモコンを強制表示せず、現在の開閉状態を維持する。
+                player_store.is_data_broadcasting_panel_display = player_store.is_panel_display;
+            }
         }
         player_store.is_data_broadcasting_display = true;
-        player_store.is_remocon_display = true;
     }
 
     private unlockPanelForApplication(): void {
