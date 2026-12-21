@@ -336,7 +336,7 @@ class RemoteControlRouterAsyncTest(unittest.IsolatedAsyncioTestCase):
         """音声切替・字幕・再生速度・L字クロップ・データ放送コマンドを検証・転送する。"""
 
         remote_command_adapter = TypeAdapter(schemas.RemoteCommand)
-        for simple_type in ('CycleAudioTrack', 'ToggleSubtitle', 'CycleSubtitleLanguage', 'CyclePlaybackSpeed', 'ToggleLCrop'):
+        for simple_type in ('CycleAudioTrack', 'ToggleSubtitle', 'CycleSubtitleLanguage', 'CyclePlaybackSpeed', 'NextTrack', 'PreviousTrack', 'ToggleKaraoke'):
             command = remote_command_adapter.validate_python({'type': simple_type})
             self.assertEqual(command.type, simple_type)
 

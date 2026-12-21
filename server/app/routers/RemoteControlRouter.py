@@ -42,6 +42,9 @@ class RemoteDeviceConnection:
     last_seen_at: datetime = field(default_factory=lambda: datetime.now(JST))
     # Web クライアントへ最後に受信した再生状態を返すため、プロセス内だけで状態を保持する。
     state: dict[str, Any] | None = None
+    # 5 秒周期の State を肥大化させないよう、アートワーク画像はハッシュ単位で別保持する。
+    artwork_hash: str | None = None
+    artwork_data_url: str | None = None
 
 
 # オンライン状態は WebSocket の生存期間だけに対応するため、DB へ保存せずプロセス内で管理する。
@@ -50,6 +53,8 @@ REMOTE_DEVICE_CONNECTIONS: dict[tuple[int, str], RemoteDeviceConnection] = {}
 REMOTE_DEVICE_SUBSCRIBERS: dict[tuple[int | None, bool], set[WebSocket]] = {}
 REMOTE_DEVICE_CONNECTIONS_LOCK = asyncio.Lock()
 REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS = 3.0
+MAX_REMOTE_ARTWORK_HASH_LENGTH = 128
+MAX_REMOTE_ARTWORK_DATA_URL_LENGTH = 512 * 1024
 
 
 def GetBearerToken(authorization: str | None) -> str | None:
@@ -214,6 +219,70 @@ async def RequestRemoteDeviceStates(user_id: int) -> None:
         await BroadcastRemoteDeviceList(user_id)
 
 
+async def BroadcastRemoteDeviceArtwork(
+    user_id: int,
+    device_id: str,
+    artwork_hash: str,
+    artwork_data_url: str,
+) -> None:
+    """
+    受信したカバー画像を、対象テレビを閲覧できる購読ブラウザへ 1 回だけ配信する。
+    """
+
+    payload = {
+        'type': 'Artwork',
+        'device_id': device_id,
+        'artwork_hash': artwork_hash,
+        'artwork_data_url': artwork_data_url,
+    }
+    async with REMOTE_DEVICE_CONNECTIONS_LOCK:
+        connection = REMOTE_DEVICE_CONNECTIONS.get((user_id, device_id))
+        access_mode = (connection.state or {}).get('access_mode', 'ACCOUNT') if connection is not None else 'OFF'
+        rooms = [
+            (key, list(subscribers))
+            for key, subscribers in REMOTE_DEVICE_SUBSCRIBERS.items()
+            if access_mode != 'OFF'
+            and ((key[0] is not None and key[0] == user_id) or (key[1] and access_mode == 'LAN'))
+        ]
+
+    disconnected_subscribers: list[WebSocket] = []
+    for _, subscribers in rooms:
+        for subscriber in subscribers:
+            try:
+                await asyncio.wait_for(
+                    subscriber.send_json(payload),
+                    timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS,
+                )
+            except (TimeoutError, RuntimeError, WebSocketDisconnect) as ex:
+                disconnected_subscribers.append(subscriber)
+                logging.warning('[RemoteControlRouter] Failed to broadcast remote device artwork.', exc_info=ex)
+
+    if len(disconnected_subscribers) > 0:
+        async with REMOTE_DEVICE_CONNECTIONS_LOCK:
+            for key, _ in rooms:
+                current_subscribers = REMOTE_DEVICE_SUBSCRIBERS.get(key)
+                if current_subscribers is not None:
+                    current_subscribers.difference_update(disconnected_subscribers)
+                    if len(current_subscribers) == 0:
+                        del REMOTE_DEVICE_SUBSCRIBERS[key]
+
+
+def FindVisibleRemoteConnection(
+    user_id: int | None,
+    local: bool,
+    device_id: str,
+) -> RemoteDeviceConnection | None:
+    for connection in REMOTE_DEVICE_CONNECTIONS.values():
+        if connection.device_id != device_id:
+            continue
+        access_mode = (connection.state or {}).get('access_mode', 'ACCOUNT')
+        if access_mode == 'OFF':
+            continue
+        if (user_id is not None and connection.user_id == user_id) or (local and access_mode == 'LAN'):
+            return connection
+    return None
+
+
 @router.websocket('/receiver/{device_id}')
 async def RemoteControlReceiverAPI(
     websocket: WebSocket,
@@ -276,7 +345,29 @@ async def RemoteControlReceiverAPI(
             connection.last_seen_at = datetime.now(JST)
             if message.get('type') == 'State':
                 connection.state = message
+                state_artwork_hash = message.get('artwork_hash')
+                if not isinstance(state_artwork_hash, str) or state_artwork_hash != connection.artwork_hash:
+                    connection.artwork_hash = None
+                    connection.artwork_data_url = None
                 await BroadcastRemoteDeviceList(current_user.id)
+            elif message.get('type') == 'Artwork':
+                artwork_hash = message.get('artwork_hash')
+                artwork_data_url = message.get('artwork_data_url')
+                if (
+                    isinstance(artwork_hash, str)
+                    and 0 < len(artwork_hash) <= MAX_REMOTE_ARTWORK_HASH_LENGTH
+                    and isinstance(artwork_data_url, str)
+                    and artwork_data_url.startswith('data:image/')
+                    and len(artwork_data_url) <= MAX_REMOTE_ARTWORK_DATA_URL_LENGTH
+                ):
+                    connection.artwork_hash = artwork_hash
+                    connection.artwork_data_url = artwork_data_url
+                    await BroadcastRemoteDeviceArtwork(
+                        current_user.id,
+                        connection.device_id,
+                        artwork_hash,
+                        artwork_data_url,
+                    )
     except WebSocketDisconnect:
         pass
     finally:
@@ -338,7 +429,50 @@ async def RemoteDeviceSubscriberAPI(websocket: WebSocket):
         if user_id is not None:
             await RequestRemoteDeviceStates(user_id)
         while True:
-            await websocket.receive_text()
+            message = await websocket.receive_json()
+            if not isinstance(message, dict) or message.get('type') != 'RequestArtwork':
+                continue
+            device_id = message.get('device_id')
+            artwork_hash = message.get('artwork_hash')
+            if (
+                not isinstance(device_id, str)
+                or not isinstance(artwork_hash, str)
+                or not (0 < len(artwork_hash) <= MAX_REMOTE_ARTWORK_HASH_LENGTH)
+            ):
+                continue
+            async with REMOTE_DEVICE_CONNECTIONS_LOCK:
+                connection = FindVisibleRemoteConnection(user_id, local, device_id)
+                cached_data_url = (
+                    connection.artwork_data_url
+                    if connection is not None and connection.artwork_hash == artwork_hash
+                    else None
+                )
+            if connection is None:
+                continue
+            if cached_data_url is not None:
+                await asyncio.wait_for(
+                    websocket.send_json({
+                        'type': 'Artwork',
+                        'device_id': device_id,
+                        'artwork_hash': artwork_hash,
+                        'artwork_data_url': cached_data_url,
+                    }),
+                    timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS,
+                )
+            else:
+                try:
+                    await asyncio.wait_for(
+                        connection.websocket.send_json({
+                            'type': 'RequestArtwork',
+                            'artwork_hash': artwork_hash,
+                        }),
+                        timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS,
+                    )
+                except (TimeoutError, RuntimeError, WebSocketDisconnect) as ex:
+                    logging.warning(
+                        f'[RemoteControlRouter] Failed to request remote device artwork. [device_id: {device_id}]',
+                        exc_info=ex,
+                    )
     except WebSocketDisconnect:
         pass
     finally:

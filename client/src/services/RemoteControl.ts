@@ -31,7 +31,7 @@ export type RemoteCommand =
     | {type: 'SelectSource'; source_id: string;}
     | {type: 'OpenLive'; display_channel_id: string;}
     | {type: 'OpenRecording'; recorded_program_id: number; position_seconds: number;}
-    | {type: 'Play' | 'Pause' | 'Stop';}
+    | {type: 'Play' | 'Pause' | 'Stop' | 'NextTrack' | 'PreviousTrack';}
     | {type: 'SeekRelative'; delta_seconds: number;}
     | {type: 'SeekTo'; position_seconds: number;}
     | {type: 'SkipChapter'; direction: 'Next' | 'Previous';}
@@ -44,7 +44,7 @@ export type RemoteCommand =
     | {type: 'CycleSubtitleLanguage';}
     | {type: 'SetPlaybackSpeed'; speed: number;}
     | {type: 'CyclePlaybackSpeed';}
-    | {type: 'ToggleLCrop';}
+    | {type: 'ToggleKaraoke';}
     | {type: 'DataBroadcastKey'; key: RemoteDataBroadcastKey;};
 
 export type RemoteCMSkipMode = 'Off' | 'Manual' | 'Auto';
@@ -68,13 +68,16 @@ export interface IRemotePlaybackState {
     input_sources?: IRemoteInputSource[];
     source_command_result?: {command_id: string; status: 'Applied' | 'Failed'; error_code?: string;};
     input_signal?: {source_id: string; status: string; reason?: string;};
-    content_type: 'Idle' | 'Live' | 'Recorded' | 'Smb' | 'Input';
+    content_type: 'Idle' | 'Live' | 'Recorded' | 'Smb' | 'Jellyfin' | 'JellyfinAudio' | 'Input';
     title?: string;
     subtitle?: string;
     artwork_url?: string;
+    artwork_hash?: string;
     is_playing?: boolean;
     is_buffering?: boolean;
     can_seek?: boolean;
+    has_previous?: boolean;
+    has_next?: boolean;
     can_adjust_volume?: boolean;
     position_seconds?: number;
     duration_seconds?: number;
@@ -93,7 +96,7 @@ export interface IRemotePlaybackState {
     subtitle_language_id?: number;
     subtitle_languages?: IRemoteSubtitleLanguage[];
     can_change_speed?: boolean;
-    is_l_crop_enabled?: boolean;
+    is_karaoke_enabled?: boolean;
     is_data_broadcasting_available?: boolean;
     is_data_broadcasting_active?: boolean;
     supports_nhk_exclusion: boolean;
@@ -121,6 +124,17 @@ export type RemoteTemporaryNHKHideSubmission =
     | {type: 'Offline';}
     | {type: 'Failed';};
 
+export interface IRemoteArtworkMessage {
+    device_id: string;
+    artwork_hash: string;
+    artwork_data_url: string;
+}
+
+export interface IRemoteDeviceSubscription {
+    unsubscribe: () => void;
+    requestArtwork: (deviceId: string, artworkHash: string) => void;
+}
+
 class RemoteControl {
     static async selectSource(deviceId: string, sourceId: string): Promise<string | null> {
         const response = await APIClient.post<{command_id: string;}>(
@@ -132,29 +146,71 @@ class RemoteControl {
     static subscribeDevices(
         onDevices: (devices: IRemoteDevice[]) => void,
         onDisconnected: () => void,
-    ): () => void {
+        onArtwork?: (artwork: IRemoteArtworkMessage) => void,
+    ): IRemoteDeviceSubscription {
         const accessToken = Utils.getAccessToken();
 
         const websocketURL = new URL(`${Utils.api_base_url}/remote/devices/ws`);
         websocketURL.protocol = websocketURL.protocol === 'https:' ? 'wss:' : 'ws:';
         const websocket = new WebSocket(websocketURL);
         let isDisposed = false;
+        let isAuthenticated = false;
+        const pendingArtworkRequests: Array<{device_id: string; artwork_hash: string;}> = [];
         websocket.addEventListener('open', () => {
             websocket.send(JSON.stringify({type: 'Authenticate', token: accessToken}));
+            isAuthenticated = true;
+            while (pendingArtworkRequests.length > 0) {
+                const request = pendingArtworkRequests.shift();
+                if (request !== undefined) {
+                    websocket.send(JSON.stringify({type: 'RequestArtwork', ...request}));
+                }
+            }
         });
         websocket.addEventListener('message', (event) => {
             const message: unknown = JSON.parse(event.data);
-            if (typeof message === 'object' && message !== null && 'devices' in message && Array.isArray(message.devices)) {
+            if (typeof message !== 'object' || message === null) return;
+            if ('devices' in message && Array.isArray(message.devices)) {
                 onDevices(message.devices as IRemoteDevice[]);
+            } else if (
+                onArtwork !== undefined &&
+                'type' in message &&
+                message.type === 'Artwork' &&
+                'device_id' in message &&
+                'artwork_hash' in message &&
+                'artwork_data_url' in message &&
+                typeof message.device_id === 'string' &&
+                typeof message.artwork_hash === 'string' &&
+                typeof message.artwork_data_url === 'string' &&
+                message.artwork_data_url.startsWith('data:image/')
+            ) {
+                onArtwork({
+                    device_id: message.device_id,
+                    artwork_hash: message.artwork_hash,
+                    artwork_data_url: message.artwork_data_url,
+                });
             }
         });
         websocket.addEventListener('close', () => {
             if (isDisposed === false) onDisconnected();
         });
 
-        return () => {
-            isDisposed = true;
-            websocket.close();
+        return {
+            unsubscribe: () => {
+                isDisposed = true;
+                websocket.close();
+            },
+            requestArtwork: (deviceId: string, artworkHash: string) => {
+                if (isDisposed === true) return;
+                if (isAuthenticated === true && websocket.readyState === WebSocket.OPEN) {
+                    websocket.send(JSON.stringify({
+                        type: 'RequestArtwork',
+                        device_id: deviceId,
+                        artwork_hash: artworkHash,
+                    }));
+                } else {
+                    pendingArtworkRequests.push({device_id: deviceId, artwork_hash: artworkHash});
+                }
+            },
         };
     }
 

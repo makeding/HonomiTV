@@ -60,11 +60,14 @@
                     <div class="remote-device-menu__now-playing">
                         <button class="remote-device-menu__artwork" type="button" aria-label="N〇K除外モードを操作"
                             :disabled="temporaryNHKHideFeedback === 'Waiting'" @click="onArtworkClick">
-                            <img v-if="selectedPlaybackState.artwork_url && selectedPlaybackState.content_type !== 'Input'"
-                                :src="selectedPlaybackState.artwork_url" alt="" />
+                            <img v-if="resolvedArtworkUrl && selectedPlaybackState.content_type !== 'Input' && !hasArtworkError"
+                                :src="resolvedArtworkUrl" alt="" @error="hasArtworkError = true" />
                             <Icon v-else-if="selectedPlaybackState.content_type === 'Input'"
                                 icon="fluent:arrow-enter-20-regular" width="22px"
                                 class="remote-device-menu__artwork-placeholder remote-device-menu__artwork-placeholder--input" />
+                            <Icon v-else-if="selectedPlaybackState.content_type === 'JellyfinAudio'"
+                                icon="fluent:music-note-2-20-regular" width="22px"
+                                class="remote-device-menu__artwork-placeholder" />
                             <Icon v-else icon="fluent:tv-20-regular" width="22px" class="remote-device-menu__artwork-placeholder" />
                         </button>
                         <div class="remote-device-menu__media-info"
@@ -105,7 +108,12 @@
                             </div>
                         </div>
                         <div class="remote-device-menu__controls">
-                            <v-btn icon size="small" variant="text" :disabled="canSeek === false || hasChapters === false"
+                            <v-btn v-if="isTrackSkipMode" icon size="small" variant="text"
+                                :disabled="selectedPlaybackState.has_previous === false"
+                                aria-label="前の曲へ" @click="sendControl({type: 'PreviousTrack'})">
+                                <Icon icon="fluent:previous-20-filled" width="20px" />
+                            </v-btn>
+                            <v-btn v-else icon size="small" variant="text" :disabled="canSeek === false || hasChapters === false"
                                 aria-label="前のチャプターへ" @click="sendControl({type: 'SkipChapter', direction: 'Previous'})">
                                 <Icon icon="fluent:previous-20-filled" width="20px" />
                             </v-btn>
@@ -121,7 +129,12 @@
                                 @click="sendControl({type: 'SeekRelative', delta_seconds: 10})">
                                 <Icon icon="fluent:arrow-clockwise-20-regular" width="22px" />
                             </v-btn>
-                            <v-btn icon size="small" variant="text" :disabled="canSeek === false || hasChapters === false"
+                            <v-btn v-if="isTrackSkipMode" icon size="small" variant="text"
+                                :disabled="selectedPlaybackState.has_next === false"
+                                aria-label="次の曲へ" @click="sendControl({type: 'NextTrack'})">
+                                <Icon icon="fluent:next-20-filled" width="20px" />
+                            </v-btn>
+                            <v-btn v-else icon size="small" variant="text" :disabled="canSeek === false || hasChapters === false"
                                 aria-label="次のチャプターへ" @click="sendControl({type: 'SkipChapter', direction: 'Next'})">
                                 <Icon icon="fluent:next-20-filled" width="20px" />
                             </v-btn>
@@ -129,7 +142,7 @@
                                 <Icon icon="fluent:stop-20-filled" width="22px" />
                             </v-btn>
                         </div>
-                        <div class="remote-device-menu__playback-options">
+                        <div v-if="isVideoPlaybackActive" class="remote-device-menu__playback-options">
                             <v-btn size="x-small" variant="tonal" class="remote-device-menu__option-btn"
                                 :aria-label="`音声切替 (${audioModeLabel})`"
                                 @click="sendControl({type: 'CycleAudioTrack'})">
@@ -171,15 +184,17 @@
                                     </v-list-item>
                                 </v-list>
                             </v-menu>
+                        </div>
+                        <div v-if="selectedPlaybackState.content_type === 'JellyfinAudio'" class="remote-device-menu__playback-options">
                             <v-btn size="x-small"
-                                :variant="isLCropEnabled ? 'tonal' : 'outlined'"
-                                :color="isLCropEnabled ? 'primary' : undefined"
+                                :variant="isKaraokeEnabled ? 'tonal' : 'outlined'"
+                                :color="isKaraokeEnabled ? 'primary' : undefined"
                                 class="remote-device-menu__option-btn"
-                                :aria-pressed="isLCropEnabled"
-                                aria-label="L字クロップを切り替え"
-                                @click="sendControl({type: 'ToggleLCrop'})">
-                                <Icon icon="fluent:crop-20-regular" width="15px" class="mr-1" />
-                                L字
+                                :aria-pressed="isKaraokeEnabled"
+                                aria-label="カラオケモードを切り替え"
+                                @click="sendControl({type: 'ToggleKaraoke'})">
+                                <Icon icon="fluent:mic-20-regular" width="15px" class="mr-1" />
+                                カラオケ
                             </v-btn>
                         </div>
                         <div v-if="isDataBroadcastingSectionVisible" class="remote-device-menu__data-broadcast">
@@ -219,7 +234,8 @@
                                         </v-btn>
                                     </div>
                                     <div class="remote-device-menu__dpad-row">
-                                        <div class="remote-device-menu__dpad">
+                                        <div class="remote-device-menu__dpad" tabindex="0" aria-label="データ放送の方向キー"
+                                            @keydown="onDataBroadcastKeydown">
                                             <span class="remote-device-menu__dpad-spacer" />
                                             <v-btn icon size="x-small" variant="tonal" aria-label="上"
                                                 :disabled="isDataBroadcastingAvailable === false"
@@ -265,7 +281,7 @@
                                 </div>
                             </v-expand-transition>
                         </div>
-                        <div class="remote-device-menu__cm-skip" :class="{'remote-device-menu__cm-skip--disabled': cmSkipMode === null}">
+                        <div v-if="isCMSkipSectionVisible" class="remote-device-menu__cm-skip" :class="{'remote-device-menu__cm-skip--disabled': cmSkipMode === null}">
                             <div class="remote-device-menu__cm-skip-bar">
                                 <button type="button" class="remote-device-menu__cm-skip-toggle"
                                     :disabled="cmSkipMode === null"
@@ -444,7 +460,9 @@ import { useRoute, useRouter } from 'vue-router';
 
 import RemoteControl, {
     KOMOREBI_SELF_SOURCE_ID,
+    type IRemoteArtworkMessage,
     type IRemoteDevice,
+    type IRemoteDeviceSubscription,
     type IRemoteInputSource,
     type IRemotePlaybackState,
     type RemoteCMSkipMode,
@@ -560,6 +578,8 @@ function sourceStateLabel(source: IRemoteInputSource): string {
         case 'Live': return 'ライブ再生中';
         case 'Recorded': return '録画再生中';
         case 'Smb': return 'SMB 再生中';
+        case 'Jellyfin': return 'Jellyfin 再生中';
+        case 'JellyfinAudio': return '音楽再生中';
         default: return '表示中';
     }
 }
@@ -576,11 +596,54 @@ function inputSignalSummary(signal: IRemotePlaybackState['input_signal']): strin
     }
 }
 
-const isMediaPlaybackActive = computed(() =>
+const isVideoPlaybackActive = computed(() =>
     selectedPlaybackState.value.content_type === 'Live' ||
     selectedPlaybackState.value.content_type === 'Recorded' ||
-    selectedPlaybackState.value.content_type === 'Smb',
+    selectedPlaybackState.value.content_type === 'Smb' ||
+    selectedPlaybackState.value.content_type === 'Jellyfin',
 );
+
+const isMediaPlaybackActive = computed(() =>
+    isVideoPlaybackActive.value ||
+    selectedPlaybackState.value.content_type === 'JellyfinAudio',
+);
+
+const isTrackSkipMode = computed(() =>
+    selectedPlaybackState.value.content_type === 'JellyfinAudio' ||
+    selectedPlaybackState.value.content_type === 'Jellyfin',
+);
+
+const isCMSkipSectionVisible = computed(() =>
+    !isTrackSkipMode.value,
+);
+
+const hasArtworkError = ref(false);
+const artworkDataByKey = ref<Record<string, string>>({});
+const requestedArtworkKeys = new Set<string>();
+
+function artworkCacheKey(deviceId: string, artworkHash: string): string {
+    return `${deviceId}:${artworkHash}`;
+}
+
+const resolvedArtworkUrl = computed(() => {
+    const state = selectedPlaybackState.value;
+    const deviceId = selectedDeviceId.value;
+    if (deviceId !== null && state.artwork_hash) {
+        return artworkDataByKey.value[artworkCacheKey(deviceId, state.artwork_hash)] ?? null;
+    }
+    return state.artwork_url ?? null;
+});
+
+function requestSelectedArtworkIfNeeded(): void {
+    const deviceId = selectedDeviceId.value;
+    const artworkHash = selectedPlaybackState.value.artwork_hash;
+    if (isOpen.value === false || deviceId === null || !artworkHash) return;
+    const key = artworkCacheKey(deviceId, artworkHash);
+    if (key in artworkDataByKey.value || requestedArtworkKeys.has(key)) return;
+    if (deviceSubscription === null) return;
+    requestedArtworkKeys.add(key);
+    deviceSubscription.requestArtwork(deviceId, artworkHash);
+}
 
 const nowPlayingSectionLabel = computed(() => {
     switch (selectedPlaybackState.value.content_type) {
@@ -588,6 +651,8 @@ const nowPlayingSectionLabel = computed(() => {
         case 'Input': return '外部入力を表示中';
         case 'Live': return 'ライブ再生中';
         case 'Smb': return 'SMB 動画を再生中';
+        case 'Jellyfin': return 'Jellyfin 動画を再生中';
+        case 'JellyfinAudio': return 'Jellyfin 音楽を再生中';
         default: return '録画番組を再生中';
     }
 });
@@ -596,6 +661,7 @@ const audioModeLabel = computed(() =>
     selectedPlaybackState.value.audio_mode === 'SUB' ? '副音声' : '主音声',
 );
 const isSubtitleEnabled = computed(() => selectedPlaybackState.value.is_subtitle_enabled === true);
+const isKaraokeEnabled = computed(() => selectedPlaybackState.value.is_karaoke_enabled === true);
 const subtitleLanguages = computed(() => selectedPlaybackState.value.subtitle_languages ?? []);
 const currentSubtitleLanguageLabel = computed(() => {
     const id = selectedPlaybackState.value.subtitle_language_id ?? 1;
@@ -608,7 +674,6 @@ const canChangeSpeed = computed(() =>
     selectedPlaybackState.value.content_type === 'Recorded' ||
     selectedPlaybackState.value.content_type === 'Smb',
 );
-const isLCropEnabled = computed(() => selectedPlaybackState.value.is_l_crop_enabled === true);
 const isDataBroadcastingAvailable = computed(() => selectedPlaybackState.value.is_data_broadcasting_available);
 const isDataBroadcastingActive = computed(() => selectedPlaybackState.value.is_data_broadcasting_active === true);
 const isDataBroadcastingSectionVisible = computed(() =>
@@ -967,7 +1032,7 @@ async function onSeekBarScrubEnd(position: number): Promise<void> {
     if (succeeded === false) pendingSeek.value = null;
 }
 
-let unsubscribeDevices: (() => void) | null = null;
+let deviceSubscription: IRemoteDeviceSubscription | null = null;
 let reconnectTimer: number | null = null;
 let refreshInProgress = false;
 let isAwaitingDeviceSnapshot = false;
@@ -1000,8 +1065,9 @@ function disconnectDeviceSubscription(): void {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
     }
-    unsubscribeDevices?.();
-    unsubscribeDevices = null;
+    deviceSubscription?.unsubscribe();
+    deviceSubscription = null;
+    requestedArtworkKeys.clear();
     isAwaitingDeviceSnapshot = false;
     isLoading.value = false;
 }
@@ -1010,12 +1076,14 @@ function connectDeviceSubscription(): void {
     disconnectDeviceSubscription();
     isAwaitingDeviceSnapshot = devices.value.length === 0;
     isLoading.value = devices.value.length === 0;
-    unsubscribeDevices = RemoteControl.subscribeDevices((fetchedDevices) => {
+    deviceSubscription = RemoteControl.subscribeDevices((fetchedDevices) => {
         devices.value = fetchedDevices;
         isAwaitingDeviceSnapshot = false;
         isLoading.value = false;
+        requestSelectedArtworkIfNeeded();
     }, () => {
-        unsubscribeDevices = null;
+        deviceSubscription = null;
+        requestedArtworkKeys.clear();
         // 一時的な切断時だけ3秒後に同じユーザーの部屋へ入り直す。
         if (isOpen.value === true && remoteDeviceActivatorElement.value !== null) {
             isLoading.value = isAwaitingDeviceSnapshot && devices.value.length === 0;
@@ -1024,7 +1092,21 @@ function connectDeviceSubscription(): void {
             isAwaitingDeviceSnapshot = false;
             isLoading.value = false;
         }
+    }, (artwork: IRemoteArtworkMessage) => {
+        const key = artworkCacheKey(artwork.device_id, artwork.artwork_hash);
+        artworkDataByKey.value = {
+            ...artworkDataByKey.value,
+            [key]: artwork.artwork_data_url,
+        };
+        requestedArtworkKeys.delete(key);
+        if (
+            selectedDeviceId.value === artwork.device_id &&
+            selectedPlaybackState.value.artwork_hash === artwork.artwork_hash
+        ) {
+            hasArtworkError.value = false;
+        }
     });
+    requestSelectedArtworkIfNeeded();
 }
 
 function selectDevice(device: IRemoteDevice): void {
@@ -1049,6 +1131,19 @@ function selectDevice(device: IRemoteDevice): void {
                 handoffInProgressDeviceId.value = null;
             }
         });
+}
+
+function onDataBroadcastKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || isDataBroadcastingAvailable.value === false) return;
+    const keys: Record<string, Extract<RemoteDataBroadcastKey, 'up' | 'down' | 'left' | 'right'>> = {
+        arrowup: 'up', w: 'up', arrowdown: 'down', s: 'down',
+        arrowleft: 'left', a: 'left', arrowright: 'right', d: 'right',
+    };
+    const key = keys[event.key.toLowerCase()];
+    if (key === undefined) return;
+    event.preventDefault();
+    event.stopPropagation();
+    void sendControl({type: 'DataBroadcastKey', key});
 }
 
 async function sendControl(command: Exclude<RemoteCommand, {type: 'OpenLive' | 'OpenRecording'}>): Promise<boolean> {
@@ -1125,9 +1220,15 @@ watch(selectedPlaybackState, (state) => {
 watch(selectedDeviceId, () => {
     resetTemporaryNHKHide();
     resetSourceSelection();
+    hasArtworkError.value = false;
     playbackPositionAnchor.value = null;
     pendingSeek.value = null;
     isScrubbing.value = false;
+});
+
+watch(() => [selectedDeviceId.value, selectedPlaybackState.value.artwork_hash, selectedPlaybackState.value.artwork_url], () => {
+    hasArtworkError.value = false;
+    requestSelectedArtworkIfNeeded();
 });
 
 onBeforeUnmount(() => {

@@ -134,7 +134,7 @@ async function openDialogWithDevices(initialDevices: IRemoteDevice[]) {
     vi.mocked(RemoteControl.fetchDevices).mockImplementation(async () => deviceList);
     vi.mocked(RemoteControl.subscribeDevices).mockImplementation((onDevices) => {
         onDevices(deviceList);
-        return () => {};
+        return {unsubscribe: () => {}, requestArtwork: vi.fn()};
     });
 
     const activator = document.createElement('button');
@@ -245,7 +245,7 @@ describe('RemoteDeviceDialog', () => {
         vi.mocked(RemoteControl.subscribeDevices).mockImplementation((onDevices) => {
             onDevicesCallback = onDevices;
             onDevices([device]);
-            return () => {};
+            return {unsubscribe: () => {}, requestArtwork: vi.fn()};
         });
 
         const activator = document.createElement('button');
@@ -572,7 +572,6 @@ describe('RemoteDeviceDialog', () => {
                 ],
                 playback_rate: 1.25,
                 can_change_speed: true,
-                is_l_crop_enabled: true,
                 is_data_broadcasting_available: true,
                 is_data_broadcasting_active: false,
             }),
@@ -594,13 +593,19 @@ describe('RemoteDeviceDialog', () => {
             const speedBtn = wrapper.get('button[aria-label="再生速度を変更"]');
             expect(speedBtn.text()).toContain('1.25x');
 
-            await wrapper.get('button[aria-label="L字クロップを切り替え"]').trigger('click');
-            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'ToggleLCrop'});
+            expect(wrapper.find('button[aria-label="L字クロップを切り替え"]').exists()).toBe(false);
 
             await wrapper.get('button[aria-label="dボタン"]').trigger('click');
             expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'DataBroadcastKey', key: 'data'});
 
             await wrapper.get('.remote-device-menu__data-broadcast-toggle').trigger('click');
+            for (const [key, direction] of [
+                ['ArrowUp', 'up'], ['ArrowDown', 'down'], ['ArrowLeft', 'left'], ['ArrowRight', 'right'],
+                ['w', 'up'], ['s', 'down'], ['a', 'left'], ['d', 'right'],
+            ] as const) {
+                await wrapper.get('.remote-device-menu__dpad').trigger('keydown', {key});
+                expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'DataBroadcastKey', key: direction});
+            }
             for (const [label, key] of [
                 ['青ボタン', 'blue'],
                 ['赤ボタン', 'red'],
@@ -616,6 +621,127 @@ describe('RemoteDeviceDialog', () => {
                 await wrapper.get(`button[aria-label="${label}"]`).trigger('click');
                 expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'DataBroadcastKey', key});
             }
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('shows playback controls and Jellyfin label for JellyfinAudio without video-only options', async () => {
+        const { wrapper, activator } = await openDialogWithDevices([
+            createDevice({
+                content_type: 'JellyfinAudio',
+                title: '04. 上上下下左右左右ＢＡ',
+                subtitle: 'Jellyfin Music',
+                artwork_url: 'http://jellyfin.local/Items/1/Images/Primary',
+                is_playing: true,
+                can_seek: true,
+                has_previous: true,
+                has_next: true,
+                is_karaoke_enabled: false,
+                position_seconds: 30,
+                duration_seconds: 180,
+                can_change_speed: false,
+            }),
+        ]);
+        try {
+            expect(wrapper.get('.remote-device-menu__section-title').text()).toBe('Jellyfin 音楽を再生中');
+            expect(wrapper.find('.remote-device-menu__controls').exists()).toBe(true);
+            expect(wrapper.find('.remote-device-menu__seek-bar').exists()).toBe(true);
+            expect(wrapper.find('.remote-device-menu__cm-skip').exists()).toBe(false);
+            expect(wrapper.find('button[aria-label^="音声切替"]').exists()).toBe(false);
+            expect(wrapper.find('button[aria-label="字幕を切り替え"]').exists()).toBe(false);
+
+            await wrapper.get('button[aria-label="カラオケモードを切り替え"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'ToggleKaraoke'});
+
+            await wrapper.get('button[aria-label="前の曲へ"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'PreviousTrack'});
+
+            await wrapper.get('button[aria-label="次の曲へ"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'NextTrack'});
+
+            await wrapper.get('button[aria-label="一時停止"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'Pause'});
+
+            await wrapper.get('button[aria-label="10秒戻る"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'SeekRelative', delta_seconds: -10});
+
+            await wrapper.get('button[aria-label="停止"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'Stop'});
+
+            const artworkImg = wrapper.get('.remote-device-menu__artwork img');
+            await artworkImg.trigger('error');
+            expect(wrapper.find('.remote-device-menu__artwork img').exists()).toBe(false);
+            expect(wrapper.get('.remote-device-menu__artwork-placeholder').attributes('data-icon')).toBe('fluent:music-note-2-20-regular');
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('shows Jellyfin video label and playback controls for Jellyfin VOD', async () => {
+        const { wrapper, activator } = await openDialogWithDevices([
+            createDevice({
+                content_type: 'Jellyfin',
+                title: 'テスト映画',
+                subtitle: 'Jellyfin',
+                is_playing: false,
+                can_seek: false,
+            }),
+        ]);
+        try {
+            expect(wrapper.get('.remote-device-menu__section-title').text()).toBe('Jellyfin 動画を再生中');
+            expect(wrapper.find('.remote-device-menu__controls').exists()).toBe(true);
+            expect(wrapper.find('.remote-device-menu__playback-options').exists()).toBe(true);
+            expect(wrapper.find('.remote-device-menu__cm-skip').exists()).toBe(false);
+
+            await wrapper.get('button[aria-label="再生"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'Play'});
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('requests and renders artwork over WebSocket when artwork_hash is provided', async () => {
+        const requestArtwork = vi.fn();
+        let onArtworkCallback: ((artwork: {device_id: string; artwork_hash: string; artwork_data_url: string;}) => void) | undefined;
+        const device = createDevice({
+            content_type: 'JellyfinAudio',
+            title: '04. 上上下下左右左右ＢＡ',
+            subtitle: 'Jellyfin Music',
+            artwork_url: 'http://jellyfin.local/Items/1/Images/Primary',
+            artwork_hash: 'abc123def456',
+            is_playing: true,
+        });
+        vi.mocked(RemoteControl.fetchDevices).mockResolvedValue([device]);
+        vi.mocked(RemoteControl.subscribeDevices).mockImplementation((onDevices, _onDisconnected, onArtwork) => {
+            onArtworkCallback = onArtwork;
+            onDevices([device]);
+            return {unsubscribe: () => {}, requestArtwork};
+        });
+
+        const activator = document.createElement('button');
+        document.body.appendChild(activator);
+        remoteDeviceActivatorElement.value = activator;
+        const wrapper = mount(RemoteDeviceDialog, {global: {stubs}});
+        try {
+            requestRemoteDeviceMenuOpen();
+            await flushPromises();
+
+            expect(requestArtwork).toHaveBeenCalledWith('tv-1', 'abc123def456');
+            // まだ WS から画像が届いていない間は、認証必須の生 URL へ直リクエストしない
+            expect(wrapper.find('.remote-device-menu__artwork img').exists()).toBe(false);
+
+            onArtworkCallback?.({
+                device_id: 'tv-1',
+                artwork_hash: 'abc123def456',
+                artwork_data_url: 'data:image/jpeg;base64,AAAA',
+            });
+            await flushPromises();
+
+            expect(wrapper.get('.remote-device-menu__artwork img').attributes('src')).toBe('data:image/jpeg;base64,AAAA');
         } finally {
             wrapper.unmount();
             activator.remove();

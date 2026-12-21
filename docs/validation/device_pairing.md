@@ -1,5 +1,9 @@
 # Device pairing page
 
+## Remote control
+
+- The data-broadcast directional pad accepts arrow keys and WASD while it or its buttons have focus. The remote menu does not offer L-shaped cropping.
+
 - The binding page uses a plain, centered responsive column; it has no enclosing card, elevation or nested action tray.
 - Reuse the account settings page's current user avatar, name and User ID. Sign out uses the existing user store and preserves the pairing code and login return path.
 - Reserve an account slot while fetching the profile. Loading, signed-in, signed-out and profile-fetch failure are visible; failure has an adjacent retry.
