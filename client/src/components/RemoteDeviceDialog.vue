@@ -56,6 +56,20 @@
 
             <template v-if="selectedDevice !== null">
                 <v-divider class="remote-device-menu__divider" />
+                <div v-if="canExplicitHandoff" class="remote-device-menu__handoff-banner">
+                    <v-btn
+                        block
+                        size="small"
+                        variant="tonal"
+                        color="primary"
+                        :loading="isHandoffInProgress"
+                        :disabled="isHandoffInProgress"
+                        @click="handoffToSelectedDevice"
+                    >
+                        <Icon icon="material-symbols:cast-rounded" width="18px" class="mr-2" />
+                        再生中の番組を {{ selectedDevice.device_name }} へ送る
+                    </v-btn>
+                </div>
                 <div class="remote-device-menu__playback-stage">
                     <div class="remote-device-menu__now-playing">
                         <button class="remote-device-menu__artwork" type="button" aria-label="N〇K除外モードを操作"
@@ -325,11 +339,38 @@
             <template v-if="selectedDevice !== null">
                 <v-divider class="remote-device-menu__divider" />
                 <div class="remote-device-menu__volume">
-                    <div class="remote-device-menu__volume-row">
+                    <template v-if="isDirectVolumeMode">
+                        <div class="remote-device-menu__volume-row">
+                            <span class="remote-device-menu__volume-label">音量</span>
+                            <span class="remote-device-menu__volume-percent">
+                                {{ selectedPlaybackState.is_muted === true ? 'ミュート' : `${displayVolumeLevel}%` }}
+                            </span>
+                        </div>
+                        <div class="remote-device-menu__volume-slider-row">
+                            <v-btn icon size="small" density="comfortable" variant="text"
+                                class="remote-device-menu__volume-mute"
+                                :color="selectedPlaybackState.is_muted === true ? 'primary' : undefined"
+                                :disabled="selectedPlaybackState.can_adjust_volume === false"
+                                :aria-label="selectedPlaybackState.is_muted === true ? 'ミュートを解除する' : 'ミュートを切り替える'"
+                                @click="sendControl({type: 'VolumeMute'})">
+                                <Icon :icon="selectedPlaybackState.is_muted === true || displayVolumeLevel === 0 ? 'fluent:speaker-mute-20-filled' : 'fluent:speaker-2-20-filled'" width="19px" />
+                            </v-btn>
+                            <v-slider :model-value="displayVolumeLevel" :min="0" :max="100" :step="1"
+                                color="primary" hide-details density="compact"
+                                class="remote-device-menu__volume-slider"
+                                :disabled="selectedPlaybackState.can_adjust_volume === false"
+                                aria-label="音量"
+                                @start="onVolumeScrubStart"
+                                @update:model-value="onVolumeScrubUpdate"
+                                @end="onVolumeScrubEnd" />
+                        </div>
+                    </template>
+                    <div v-else class="remote-device-menu__volume-row">
                         <span class="remote-device-menu__volume-label">音量</span>
                         <div class="remote-device-menu__volume-groups">
                             <v-btn icon size="small" density="comfortable" variant="text"
                                 class="remote-device-menu__volume-mute"
+                                :color="selectedPlaybackState.is_muted === true ? 'primary' : undefined"
                                 :disabled="selectedPlaybackState.can_adjust_volume === false" aria-label="ミュートを切り替える"
                                 @click="sendControl({type: 'VolumeMute'})">
                                 <Icon icon="fluent:speaker-mute-20-filled" width="19px" />
@@ -452,6 +493,121 @@
             </template>
         </v-list>
     </v-menu>
+
+    <!-- Cast 接続中かつブラウザ側でローカル再生していないときに表示する YouTube スタイルの Cast ミニカード -->
+    <div v-if="showCastMiniPlayer" class="cast-mini-player" :class="{ 'cast-mini-player--menu-open': isOpen }">
+        <div v-if="isSeekBarAvailable" class="cast-mini-player__mobile-progress" aria-hidden="true">
+            <div class="cast-mini-player__progress-fill" :style="{ width: `${castProgressPercent}%` }"></div>
+        </div>
+
+        <div class="cast-mini-player__header">
+            <div class="cast-mini-player__device" @click="toggleRemoteMenu">
+                <Icon icon="material-symbols:cast-connected-rounded" width="16px" class="cast-mini-player__cast-icon" />
+                <span class="cast-mini-player__device-name">{{ selectedDeviceName ?? 'テレビ' }}</span>
+                <span class="cast-mini-player__status-badge">{{ castMiniStatusLabel }}</span>
+            </div>
+            <div class="cast-mini-player__header-actions">
+                <button
+                    type="button"
+                    class="cast-mini-player__icon-btn"
+                    :class="{ 'cast-mini-player__icon-btn--active': isOpen }"
+                    aria-label="テレビのリモコンを開く"
+                    :title="isOpen ? 'リモコンを閉じる' : 'リモコンを開く'"
+                    @click.stop="toggleRemoteMenu"
+                >
+                    <Icon icon="material-symbols:remote-gen" width="18px" />
+                </button>
+                <button
+                    type="button"
+                    class="cast-mini-player__icon-btn"
+                    aria-label="テレビとの接続を解除"
+                    title="接続を解除"
+                    @click.stop="disconnect"
+                >
+                    <Icon icon="fluent:dismiss-20-filled" width="17px" />
+                </button>
+            </div>
+        </div>
+
+        <div class="cast-mini-player__body" @click="toggleRemoteMenu">
+            <div class="cast-mini-player__artwork">
+                <img v-if="resolvedArtworkUrl && selectedPlaybackState.content_type !== 'Input' && !hasArtworkError"
+                    :src="resolvedArtworkUrl" alt="" @error="hasArtworkError = true" />
+                <Icon v-else-if="selectedPlaybackState.content_type === 'Input'"
+                    icon="fluent:arrow-enter-20-regular" width="20px" class="cast-mini-player__artwork-icon cast-mini-player__artwork-icon--primary" />
+                <Icon v-else-if="selectedPlaybackState.content_type === 'JellyfinAudio'"
+                    icon="fluent:music-note-2-20-regular" width="20px" class="cast-mini-player__artwork-icon" />
+                <Icon v-else icon="material-symbols:cast-connected-rounded" width="20px" class="cast-mini-player__artwork-icon cast-mini-player__artwork-icon--primary" />
+            </div>
+
+            <div class="cast-mini-player__meta">
+                <div class="cast-mini-player__title">{{ castMiniTitle }}</div>
+                <div class="cast-mini-player__subtitle">{{ castMiniSubtitle }}</div>
+            </div>
+
+            <div class="cast-mini-player__controls" @click.stop>
+                <button
+                    v-if="isMediaPlaybackActive && isTrackSkipMode"
+                    type="button"
+                    class="cast-mini-player__ctrl-btn cast-mini-player__ctrl-btn--desktop-only"
+                    :disabled="selectedPlaybackState.has_previous === false"
+                    aria-label="テレビで前の曲へ"
+                    @click="sendControl({type: 'PreviousTrack'})"
+                >
+                    <Icon icon="fluent:previous-20-filled" width="17px" />
+                </button>
+                <button
+                    v-else-if="isMediaPlaybackActive && canSeek"
+                    type="button"
+                    class="cast-mini-player__ctrl-btn cast-mini-player__ctrl-btn--desktop-only"
+                    aria-label="テレビを10秒戻す"
+                    @click="sendControl({type: 'SeekRelative', delta_seconds: -10})"
+                >
+                    <Icon icon="fluent:skip-back-10-20-regular" width="18px" />
+                </button>
+                <button
+                    v-if="isMediaPlaybackActive"
+                    type="button"
+                    class="cast-mini-player__ctrl-btn cast-mini-player__ctrl-btn--primary"
+                    :aria-label="selectedPlaybackState.is_playing ? 'テレビを一時停止' : 'テレビの再生を再開'"
+                    @click="sendControl({type: selectedPlaybackState.is_playing ? 'Pause' : 'Play'})"
+                >
+                    <Icon :icon="selectedPlaybackState.is_playing ? 'fluent:pause-20-filled' : 'fluent:play-20-filled'" width="20px" />
+                </button>
+                <button
+                    v-if="isMediaPlaybackActive && isTrackSkipMode"
+                    type="button"
+                    class="cast-mini-player__ctrl-btn cast-mini-player__ctrl-btn--desktop-only"
+                    :disabled="selectedPlaybackState.has_next === false"
+                    aria-label="テレビで次の曲へ"
+                    @click="sendControl({type: 'NextTrack'})"
+                >
+                    <Icon icon="fluent:next-20-filled" width="17px" />
+                </button>
+                <button
+                    v-else-if="isMediaPlaybackActive && canSeek"
+                    type="button"
+                    class="cast-mini-player__ctrl-btn cast-mini-player__ctrl-btn--desktop-only"
+                    aria-label="テレビを10秒進める"
+                    @click="sendControl({type: 'SeekRelative', delta_seconds: 10})"
+                >
+                    <Icon icon="fluent:skip-forward-10-20-regular" width="18px" />
+                </button>
+                <button
+                    type="button"
+                    class="cast-mini-player__ctrl-btn cast-mini-player__ctrl-btn--mobile-only"
+                    aria-label="テレビとの接続を解除"
+                    @click="disconnect"
+                >
+                    <Icon icon="fluent:dismiss-20-filled" width="19px" />
+                </button>
+            </div>
+        </div>
+
+        <div v-if="isSeekBarAvailable" class="cast-mini-player__progress" aria-hidden="true">
+            <div class="cast-mini-player__progress-fill" :style="{ width: `${castProgressPercent}%` }"></div>
+        </div>
+    </div>
 </template>
 
 <script setup lang="ts">
@@ -473,6 +629,7 @@ import {
     remoteDeviceActivatorElement,
     remoteDeviceMenuOpenRequest,
     selectedRemoteDeviceName,
+    syncRemoteDeviceActivator,
 } from '@/services/RemoteControlUI';
 import { handoffCurrentPlaybackToDevice } from '@/services/RemoteHandoff';
 import {
@@ -481,6 +638,7 @@ import {
     type TemporaryNHKHideFeedback,
 } from '@/services/RemoteNHKExclusion';
 import Series from '@/services/Series';
+import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
 
 // 再生位置を補間するための更新間隔。テレビ側の State 送信は 5 秒周期なので、
@@ -491,6 +649,7 @@ const PENDING_SEEK_TIMEOUT_MS = 5000;
 // シーク先と報告された位置がこの秒数以内なら、要求が反映されたとみなして楽観的表示をやめる。
 // TS のキーフレーム単位でしか着地できないため、完全一致では待ち続けてしまう
 const PENDING_SEEK_SETTLED_TOLERANCE_SECONDS = 5;
+const PENDING_VOLUME_TIMEOUT_MS = 2500;
 const TEMPORARY_NHK_HIDE_ACKNOWLEDGEMENT_TIMEOUT_MS = 10_000;
 // アートワークは 5 連タップで N〇K 除外モードを起動するため、単押しでのシリーズ遷移は短い待機を挟んで競合を避ける
 const ARTWORK_SINGLE_TAP_NAVIGATION_DELAY_MS = 320;
@@ -520,6 +679,7 @@ const DATA_BROADCAST_COLOR_KEYS: {key: Extract<RemoteDataBroadcastKey, 'blue' | 
 ];
 
 const settingsStore = useSettingsStore();
+const playerStore = usePlayerStore();
 const route = useRoute();
 const router = useRouter();
 const isOpen = ref(false);
@@ -543,6 +703,11 @@ const selectedDeviceId = computed(() => settingsStore.settings.selected_remote_d
 const isPinned = computed(() => settingsStore.settings.remote_control_menu_pinned);
 const selectedDevice = computed(() => devices.value.find((device) => device.device_id === selectedDeviceId.value) ?? null);
 const selectedDeviceName = computed(() => selectedDevice.value?.device_name ?? null);
+// ブラウザ側でローカル再生しておらずテレビへ接続中なら、右下 (スマホ縦は底栏上) に Cast ミニカードを表示する
+const showCastMiniPlayer = computed(() => selectedDeviceId.value !== null && playerStore.is_watching === false);
+const isSubscriptionActive = computed(() => isOpen.value || showCastMiniPlayer.value);
+// ブラウザ側で視聴中 (特にミニプレイヤー中) に、選択済みテレビへ明示的に投屏できるアクションを出す
+const canExplicitHandoff = computed(() => selectedDevice.value !== null && playerStore.is_watching === true);
 const selectedPlaybackState = computed<IRemotePlaybackState>(() => {
     return selectedDevice.value?.state as unknown as IRemotePlaybackState ?? {
         content_type: 'Idle',
@@ -637,7 +802,7 @@ const resolvedArtworkUrl = computed(() => {
 function requestSelectedArtworkIfNeeded(): void {
     const deviceId = selectedDeviceId.value;
     const artworkHash = selectedPlaybackState.value.artwork_hash;
-    if (isOpen.value === false || deviceId === null || !artworkHash) return;
+    if (isSubscriptionActive.value === false || deviceId === null || !artworkHash) return;
     const key = artworkCacheKey(deviceId, artworkHash);
     if (key in artworkDataByKey.value || requestedArtworkKeys.has(key)) return;
     if (deviceSubscription === null) return;
@@ -897,6 +1062,52 @@ function onCMSkipModeSelect(mode: RemoteCMSkipMode | null | undefined): void {
     void sendControl({type: 'SetCMSkipMode', mode});
 }
 
+const castProgressPercent = computed(() => {
+    const duration = totalDurationSeconds.value;
+    if (!Number.isFinite(duration) || duration <= 0) return 0;
+    return Math.min(100, Math.max(0, (seekBarPositionSeconds.value / duration) * 100));
+});
+
+const castMiniStatusLabel = computed(() => {
+    if (selectedDevice.value === null) return 'オフライン';
+    return nowPlayingSectionLabel.value;
+});
+
+const castMiniTitle = computed(() => {
+    if (selectedDevice.value === null) return 'テレビとの接続を待っています…';
+    if (nowPlayingTitle.value) return nowPlayingTitle.value;
+    return '番組を選ぶとテレビで再生されます';
+});
+
+const castMiniSubtitle = computed(() => {
+    if (selectedDevice.value === null) return '接続を確認してください';
+    if (isSeekBarAvailable.value) {
+        const timeText = `${formatPlaybackTime(seekBarPositionSeconds.value)} / ${
+            selectedPlaybackState.value.is_chase_playback === true ? '録画中' : formatPlaybackTime(totalDurationSeconds.value)
+        }`;
+        return nowPlayingSubtitle.value ? `${timeText} · ${nowPlayingSubtitle.value}` : timeText;
+    }
+    if (nowPlayingSubtitle.value) return nowPlayingSubtitle.value;
+    return selectedDeviceName.value ? `${selectedDeviceName.value} に接続中` : nowPlayingSectionLabel.value;
+});
+
+function toggleRemoteMenu(): void {
+    if (isOpen.value) {
+        isOpen.value = false;
+        return;
+    }
+    if (
+        remoteDeviceActivatorElement.value === null ||
+        remoteDeviceActivatorElement.value.isConnected === false ||
+        remoteDeviceActivatorElement.value.getClientRects().length === 0
+    ) {
+        syncRemoteDeviceActivator();
+    }
+    if (remoteDeviceActivatorElement.value !== null) {
+        isOpen.value = true;
+    }
+}
+
 const currentSeriesId = computed(() => selectedPlaybackState.value.series_id ?? null);
 const isSeriesNavigationInProgress = ref(false);
 let artworkSingleTapTimer: number | null = null;
@@ -1014,6 +1225,53 @@ function retryTemporaryNHKHide(): void {
     void requestTemporaryNHKHide();
 }
 
+const isDirectVolumeMode = computed(() =>
+    selectedPlaybackState.value.volume_control_mode === 'Direct' &&
+    selectedPlaybackState.value.capabilities?.commands.includes('SetVolume') === true,
+);
+const isVolumeScrubbing = ref(false);
+const scrubVolumeLevel = ref(0);
+const pendingVolume = ref<{volume: number; requested_at: number;} | null>(null);
+let pendingVolumeTimer: number | null = null;
+
+const displayVolumeLevel = computed(() => {
+    if (isVolumeScrubbing.value === true) return Math.round(Math.min(Math.max(scrubVolumeLevel.value, 0), 100));
+    if (pendingVolume.value !== null) return pendingVolume.value.volume;
+    const reported = selectedPlaybackState.value.volume_level ?? 0;
+    return Math.round(Math.min(Math.max(reported, 0), 100));
+});
+
+function resetVolumeScrubState(): void {
+    if (pendingVolumeTimer !== null) {
+        window.clearTimeout(pendingVolumeTimer);
+        pendingVolumeTimer = null;
+    }
+    pendingVolume.value = null;
+    isVolumeScrubbing.value = false;
+}
+
+function onVolumeScrubStart(): void {
+    isVolumeScrubbing.value = true;
+    scrubVolumeLevel.value = displayVolumeLevel.value;
+}
+
+function onVolumeScrubUpdate(volume: number): void {
+    scrubVolumeLevel.value = Math.round(Math.min(Math.max(volume, 0), 100));
+}
+
+async function onVolumeScrubEnd(volume: number): Promise<void> {
+    const targetVolume = Math.round(Math.min(Math.max(volume, 0), 100));
+    isVolumeScrubbing.value = false;
+    if (pendingVolumeTimer !== null) window.clearTimeout(pendingVolumeTimer);
+    pendingVolume.value = {volume: targetVolume, requested_at: window.performance.now()};
+    pendingVolumeTimer = window.setTimeout(() => {
+        pendingVolume.value = null;
+        pendingVolumeTimer = null;
+    }, PENDING_VOLUME_TIMEOUT_MS);
+    const succeeded = await sendControl({type: 'SetVolume', volume: targetVolume});
+    if (succeeded === false) resetVolumeScrubState();
+}
+
 function onSeekBarScrubStart(): void {
     isScrubbing.value = true;
     scrubPositionSeconds.value = seekBarPositionSeconds.value;
@@ -1085,7 +1343,7 @@ function connectDeviceSubscription(): void {
         deviceSubscription = null;
         requestedArtworkKeys.clear();
         // 一時的な切断時だけ3秒後に同じユーザーの部屋へ入り直す。
-        if (isOpen.value === true && remoteDeviceActivatorElement.value !== null) {
+        if (isSubscriptionActive.value === true && (remoteDeviceActivatorElement.value !== null || showCastMiniPlayer.value)) {
             isLoading.value = isAwaitingDeviceSnapshot && devices.value.length === 0;
             reconnectTimer = window.setTimeout(connectDeviceSubscription, 3_000);
         } else {
@@ -1112,20 +1370,52 @@ function connectDeviceSubscription(): void {
 function selectDevice(device: IRemoteDevice): void {
     // ハンドオフはネットワーク越しの送信を挟むため、終わるまで項目を押せないようにして進捗を出す
     if (isHandoffInProgress.value === true) return;
+
+    // ミニプレイヤー表示中にテレビを選んだ場合は、テレビ側で再生中の番組を誤って上書きしないよう
+    // まず接続・操作対象の切り替えだけ行い、メニュー内の明示ボタンから投屏できるようにする
+    if (playerStore.is_mini === true) {
+        settingsStore.settings.selected_remote_device_id = device.device_id;
+        return;
+    }
+
+    // フル視聴画面にいない場合は、操作対象のテレビを選ぶだけで終了する
+    const is_on_watch_route = route.name === 'TV Watch' || route.name === 'Videos Watch';
+    if (playerStore.is_expanded !== true && is_on_watch_route === false) {
+        settingsStore.settings.selected_remote_device_id = device.device_id;
+        return;
+    }
+
+    // フル視聴画面からテレビを選んだ場合はハンドオフを実行し、成功時のみ選択中のテレビを確定する
+    // 失敗・未対応チャンネル時に selected_remote_device_id を汚さないことで、以降のブラウザ操作が誤転送されない
     isHandoffInProgress.value = true;
     handoffInProgressDeviceId.value = device.device_id;
-    settingsStore.settings.selected_remote_device_id = device.device_id;
-    // 視聴画面 (TV Watch / Videos Watch) でブラウザが再生中の場合は、テレビの選択をそのまま
-    // 「いま見ているものをテレビへ移す」動作 (ハンドオフ) にする。視聴画面以外では従来どおり、
-    // 操作対象のテレビを選ぶだけの動作になる。
-    // 送信に成功したら視聴画面から一覧ページへ遷移するため、それに合わせてメニューを閉じる
+    void handoffCurrentPlaybackToDevice(device.device_id, route, router)
+        .then((result) => {
+            if (result === 'Success' || result === 'NotWatching') {
+                settingsStore.settings.selected_remote_device_id = device.device_id;
+            }
+            if (result === 'Success') isOpen.value = false;
+        })
+        .catch(() => undefined)
+        .finally(() => {
+            if (isHandoffInProgress.value === true) {
+                isHandoffInProgress.value = false;
+                handoffInProgressDeviceId.value = null;
+            }
+        });
+}
+
+function handoffToSelectedDevice(): void {
+    const device = selectedDevice.value;
+    if (device === null || isHandoffInProgress.value === true) return;
+    isHandoffInProgress.value = true;
+    handoffInProgressDeviceId.value = device.device_id;
     void handoffCurrentPlaybackToDevice(device.device_id, route, router)
         .then((result) => {
             if (result === 'Success') isOpen.value = false;
         })
         .catch(() => undefined)
         .finally(() => {
-            // 失敗または遷移しなかった場合は押せるように戻す (成功時は isOpen の監視で閉じている)
             if (isHandoffInProgress.value === true) {
                 isHandoffInProgress.value = false;
                 handoffInProgressDeviceId.value = null;
@@ -1194,6 +1484,14 @@ watch(selectedPlaybackState, (state) => {
             ? state.nhk_exclusion_command_result?.error_code ?? null
             : null;
     }
+    const reportedVolume = state.volume_level;
+    if (
+        pendingVolume.value !== null &&
+        reportedVolume !== undefined &&
+        Math.abs(reportedVolume - pendingVolume.value.volume) <= 2
+    ) {
+        resetVolumeScrubState();
+    }
     const positionSeconds = state.position_seconds;
     if (positionSeconds === undefined) {
         playbackPositionAnchor.value = null;
@@ -1220,6 +1518,7 @@ watch(selectedPlaybackState, (state) => {
 watch(selectedDeviceId, () => {
     resetTemporaryNHKHide();
     resetSourceSelection();
+    resetVolumeScrubState();
     hasArtworkError.value = false;
     playbackPositionAnchor.value = null;
     pendingSeek.value = null;
@@ -1234,6 +1533,7 @@ watch(() => [selectedDeviceId.value, selectedPlaybackState.value.artwork_hash, s
 onBeforeUnmount(() => {
     resetTemporaryNHKHide();
     resetSourceSelection();
+    resetVolumeScrubState();
     disconnectDeviceSubscription();
     stopPlaybackPositionInterpolation();
 });
@@ -1242,19 +1542,27 @@ watch(selectedDeviceName, (deviceName) => {
     selectedRemoteDeviceName.value = deviceName;
 }, {immediate: true});
 
-// 投影ボタンから isOpen を直接変更した場合も含め、メニューの実際の開閉状態へ購読寿命を一致させる。
+// メニューが開いている間、または Cast ミニカード表示中のあいだ購読と進捗補間を維持する
+watch(isSubscriptionActive, (active) => {
+    if (active) {
+        connectDeviceSubscription();
+        void refreshDevices();
+        startPlaybackPositionInterpolation();
+    } else {
+        disconnectDeviceSubscription();
+        stopPlaybackPositionInterpolation();
+    }
+}, {immediate: true});
+
+// メニューを閉じたときは一時的な操作 UI (入力切替展開・N〇K 除外フィードバック・音量スクラブ) だけをリセットする
 watch(isOpen, (visible) => {
     if (visible) {
-        connectDeviceSubscription();
-        // 初回表示では WebSocket の参加と同時に現在のスナップショットも取得し、手動更新を不要にする。
         void refreshDevices();
-        // 進捗バーの補間もメニューが開いている間だけ動かす。閉じている間は誰も見ていない
-        startPlaybackPositionInterpolation();
+        requestSelectedArtworkIfNeeded();
     } else {
         resetTemporaryNHKHide();
         resetSourceSelection();
-        disconnectDeviceSubscription();
-        stopPlaybackPositionInterpolation();
+        resetVolumeScrubState();
     }
 });
 
@@ -1725,6 +2033,24 @@ watch(remoteDeviceMenuOpenRequest, () => {
         font-weight: 500;
     }
 
+    &__volume-percent {
+        color: rgb(var(--v-theme-text-darken-1));
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    &__volume-slider-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 10px 4px;
+    }
+
+    &__volume-slider {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
     &__volume-groups {
         display: flex;
         align-items: center;
@@ -2003,8 +2329,290 @@ watch(remoteDeviceMenuOpenRequest, () => {
         }
     }
 
+    &__handoff-banner {
+        padding: 4px 6px 6px;
+    }
+
     &__disconnect {
         color: rgb(var(--v-theme-text-darken-1));
+    }
+}
+
+.cast-mini-player {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    width: 356px;
+    border-radius: 12px;
+    background: rgb(var(--v-theme-background-lighten-1));
+    color: rgb(var(--v-theme-text));
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    z-index: 39;
+    user-select: none;
+    view-transition-name: watch-mini-player;
+
+    @include tablet-vertical {
+        right: 14px;
+        bottom: 14px;
+        width: 320px;
+    }
+
+    @include smartphone-horizontal {
+        right: 12px;
+        bottom: 12px;
+        width: 296px;
+    }
+
+    @include smartphone-vertical {
+        left: 0;
+        right: 0;
+        bottom: calc(56px + env(safe-area-inset-bottom));
+        width: 100%;
+        height: 56px;
+        border-radius: 0;
+        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.35), 0 -1px 0 rgba(255, 255, 255, 0.08);
+        z-index: 9;
+    }
+
+    &__header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 6px 8px 5px 12px;
+        background: rgba(var(--v-theme-primary), 0.12);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+
+        @include smartphone-vertical {
+            display: none;
+        }
+    }
+
+    &__device {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+        cursor: pointer;
+    }
+
+    &__cast-icon {
+        flex-shrink: 0;
+        color: rgb(var(--v-theme-primary));
+    }
+
+    &__device-name {
+        font-size: 12px;
+        font-weight: 700;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    &__status-badge {
+        flex-shrink: 0;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        color: rgb(var(--v-theme-text-darken-1));
+        font-size: 10.5px;
+        font-weight: 600;
+    }
+
+    &__header-actions {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+    }
+
+    &__icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border: none;
+        border-radius: 50%;
+        background: transparent;
+        color: rgb(var(--v-theme-text-darken-1));
+        cursor: pointer;
+        transition: background-color 0.15s ease, color 0.15s ease;
+
+        &:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: rgb(var(--v-theme-text));
+        }
+
+        &--active {
+            color: rgb(var(--v-theme-primary));
+            background: rgba(var(--v-theme-primary), 0.16);
+        }
+    }
+
+    &__body {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 9px 10px 10px 12px;
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+
+        &:hover {
+            background: rgb(var(--v-theme-background-lighten-2));
+        }
+
+        @include smartphone-vertical {
+            height: 56px;
+            gap: 8px;
+            padding: 0 6px 0 10px;
+        }
+    }
+
+    &__artwork {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 68px;
+        height: 38px;
+        border-radius: 6px;
+        background: rgb(var(--v-theme-background));
+        border: 1px solid rgba(255, 255, 255, 0.06);
+        overflow: hidden;
+
+        @include smartphone-vertical {
+            width: 56px;
+            height: 36px;
+        }
+
+        img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+    }
+
+    &__artwork-icon {
+        color: rgb(var(--v-theme-text-darken-1));
+
+        &--primary {
+            color: rgb(var(--v-theme-primary));
+        }
+    }
+
+    &__meta {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    &__title {
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.3;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    &__subtitle {
+        color: rgb(var(--v-theme-text-darken-1));
+        font-size: 11.5px;
+        line-height: 1.25;
+        font-variant-numeric: tabular-nums;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    &__controls {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+    }
+
+    &__ctrl-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border: none;
+        border-radius: 50%;
+        background: transparent;
+        color: rgb(var(--v-theme-text));
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+
+        &:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.1);
+        }
+
+        &:disabled {
+            opacity: 0.4;
+            cursor: default;
+        }
+
+        &--primary {
+            width: 36px;
+            height: 36px;
+            background: rgba(255, 255, 255, 0.08);
+
+            @include smartphone-vertical {
+                background: transparent;
+            }
+        }
+
+        &--desktop-only {
+            @include smartphone-vertical {
+                display: none;
+            }
+        }
+
+        &--mobile-only {
+            display: none;
+            @include smartphone-vertical {
+                display: inline-flex;
+                width: 36px;
+                height: 36px;
+            }
+        }
+    }
+
+    &__progress {
+        height: 3px;
+        background: rgba(255, 255, 255, 0.16);
+
+        @include smartphone-vertical {
+            display: none;
+        }
+    }
+
+    &__mobile-progress {
+        display: none;
+
+        @include smartphone-vertical {
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 2px;
+            background: rgba(255, 255, 255, 0.14);
+            pointer-events: none;
+        }
+    }
+
+    &__progress-fill {
+        height: 100%;
+        background: rgb(var(--v-theme-primary));
+        transition: width 0.25s linear;
     }
 }
 </style>

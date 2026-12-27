@@ -13,6 +13,13 @@ const mocks = vi.hoisted(() => ({
             remote_control_menu_pinned: boolean;
         };
     },
+    playerStore: null as unknown as {
+        is_watching: boolean;
+        is_expanded: boolean;
+        is_mini: boolean;
+        playback_target: any;
+    },
+    route: {name: 'TV Home' as string | null, path: '/tv/', fullPath: '/tv/'},
     handoff: vi.fn(),
     routerPush: vi.fn(),
     fetchOnAirSeriesList: vi.fn(),
@@ -20,6 +27,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/stores/SettingsStore', () => ({
     default: () => mocks.settingsStore,
+}));
+
+vi.mock('@/stores/PlayerStore', () => ({
+    default: () => mocks.playerStore,
 }));
 
 vi.mock('@/services/RemoteHandoff', () => ({
@@ -33,7 +44,7 @@ vi.mock('@/services/Series', () => ({
 }));
 
 vi.mock('vue-router', () => ({
-    useRoute: () => ({path: '/tv/', fullPath: '/tv/'}),
+    useRoute: () => mocks.route,
     useRouter: () => ({push: mocks.routerPush}),
 }));
 
@@ -73,7 +84,11 @@ const stubs = {
     },
     'v-progress-linear': {template: '<div class="v-progress-linear-stub" />'},
     'v-divider': {template: '<hr />'},
-    'v-slider': {props: ['modelValue', 'min', 'max'], template: '<input type="range" :value="modelValue" />'},
+    'v-slider': {
+        props: ['modelValue', 'min', 'max', 'disabled'],
+        emits: ['start', 'update:modelValue', 'end'],
+        template: '<input type="range" :value="modelValue" :disabled="disabled" @input="$emit(\'update:modelValue\', Number($event.target.value))" @change="$emit(\'end\', Number($event.target.value))" />',
+    },
     'v-expand-transition': {template: '<div><slot /></div>'},
 };
 
@@ -156,6 +171,15 @@ beforeEach(() => {
             remote_control_menu_pinned: false,
         },
     });
+    mocks.playerStore = reactive({
+        is_watching: false,
+        is_expanded: false,
+        is_mini: false,
+        playback_target: null,
+    });
+    mocks.route.name = 'TV Home';
+    mocks.route.path = '/tv/';
+    mocks.route.fullPath = '/tv/';
     mocks.handoff.mockResolvedValue('Success');
     mocks.routerPush.mockResolvedValue(undefined);
     mocks.fetchOnAirSeriesList.mockResolvedValue({current_season_id: '2026-10', seasons: []});
@@ -745,6 +769,126 @@ describe('RemoteDeviceDialog', () => {
         } finally {
             wrapper.unmount();
             activator.remove();
+        }
+    });
+
+    it('renders Cast mini card when connected and not watching locally, and hides it during local playback', async () => {
+        const device = createDevice({
+            content_type: 'Recorded',
+            title: 'テスト番組 #1',
+            subtitle: 'NHK総合',
+            is_playing: true,
+            can_seek: true,
+            position_seconds: 120,
+            duration_seconds: 1200,
+        });
+        const {wrapper, activator} = await openDialogWithDevices([device]);
+        try {
+            expect(wrapper.find('.cast-mini-player').exists()).toBe(true);
+            expect(wrapper.get('.cast-mini-player__title').text()).toBe('テスト番組 #1');
+
+            await wrapper.get('button[aria-label="テレビを一時停止"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'Pause'});
+
+            // ローカルミニプレイヤー再生中は Cast ミニカードを隠し、メニュー内に明示的ハンドオフボタンを出す
+            mocks.playerStore.is_watching = true;
+            mocks.playerStore.is_mini = true;
+            await flushPromises();
+            expect(wrapper.find('.cast-mini-player').exists()).toBe(false);
+            expect(wrapper.find('.remote-device-menu__handoff-banner').exists()).toBe(true);
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('does not overwrite selected_remote_device_id when full-screen handoff fails or is unsupported', async () => {
+        mocks.settingsStore.settings.selected_remote_device_id = null;
+        mocks.playerStore.is_watching = true;
+        mocks.playerStore.is_expanded = true;
+        mocks.route.name = 'TV Watch';
+        mocks.route.path = '/tv/watch/gr011';
+        mocks.handoff.mockResolvedValueOnce('Unsupported');
+
+        const {wrapper, activator} = await openDialogWithDevices([createDevice()]);
+        try {
+            await wrapper.get('.remote-device-menu__device-item').trigger('click');
+            await flushPromises();
+            expect(mocks.handoff).toHaveBeenCalledTimes(1);
+            expect(mocks.settingsStore.settings.selected_remote_device_id).toBeNull();
+
+            // 成功時のみ選択中のテレビを確定する
+            mocks.handoff.mockResolvedValueOnce('Success');
+            await wrapper.get('.remote-device-menu__device-item').trigger('click');
+            await flushPromises();
+            expect(mocks.settingsStore.settings.selected_remote_device_id).toBe('tv-1');
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('selecting a TV during local miniplayer connects without overwriting TV playback until explicit handoff', async () => {
+        mocks.settingsStore.settings.selected_remote_device_id = null;
+        mocks.playerStore.is_watching = true;
+        mocks.playerStore.is_mini = true;
+
+        const {wrapper, activator} = await openDialogWithDevices([createDevice()]);
+        try {
+            await wrapper.get('.remote-device-menu__device-item').trigger('click');
+            await flushPromises();
+            expect(mocks.settingsStore.settings.selected_remote_device_id).toBe('tv-1');
+            expect(mocks.handoff).not.toHaveBeenCalled();
+
+            await wrapper.get('.remote-device-menu__handoff-banner button').trigger('click');
+            await flushPromises();
+            expect(mocks.handoff).toHaveBeenCalledTimes(1);
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('renders volume +/- stepper in VolumeKeys mode and slider in Direct mode', async () => {
+        const {wrapper: keysWrapper, activator: keysAct} = await openDialogWithDevices([
+            createDevice({
+                capabilities: {commands: ['SelectSource', 'VolumeUp', 'VolumeDown', 'VolumeMute', 'SetVolume']},
+                volume_control_mode: 'VolumeKeys',
+                volume_level: 40,
+                is_muted: false,
+            }),
+        ]);
+        try {
+            expect(keysWrapper.find('.remote-device-menu__volume-stepper').exists()).toBe(true);
+            expect(keysWrapper.find('.remote-device-menu__volume-slider-row').exists()).toBe(false);
+            await keysWrapper.get('button[aria-label="音量を上げる"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'VolumeUp'});
+        } finally {
+            keysWrapper.unmount();
+            keysAct.remove();
+        }
+
+        const {wrapper: directWrapper, activator: directAct} = await openDialogWithDevices([
+            createDevice({
+                capabilities: {commands: ['SelectSource', 'VolumeUp', 'VolumeDown', 'VolumeMute', 'SetVolume']},
+                volume_control_mode: 'Direct',
+                volume_level: 45,
+                is_muted: false,
+            }),
+        ]);
+        try {
+            expect(directWrapper.find('.remote-device-menu__volume-stepper').exists()).toBe(false);
+            expect(directWrapper.find('.remote-device-menu__volume-slider-row').exists()).toBe(true);
+            expect(directWrapper.get('.remote-device-menu__volume-percent').text()).toBe('45%');
+
+            const slider = directWrapper.get('.remote-device-menu__volume-slider-row input[type="range"]');
+            await slider.setValue('72');
+            await slider.trigger('change');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'SetVolume', volume: 72});
+            expect(directWrapper.get('.remote-device-menu__volume-percent').text()).toBe('72%');
+        } finally {
+            directWrapper.unmount();
+            directAct.remove();
         }
     });
 });

@@ -108,19 +108,35 @@
                 <span>LIVE</span>
             </button>
             <div v-else></div>
-            <button
-                type="button"
-                v-ripple
-                class="mini-player-controls__icon-btn"
-                :aria-label="playerStore.is_video_muted ? 'ミュート解除' : 'ミュート'"
-                v-ftooltip.top="playerStore.is_video_muted ? 'ミュート解除' : 'ミュート'"
-                @click.stop="toggleMute"
-            >
-                <Icon
-                    :icon="playerStore.is_video_muted ? 'fluent:speaker-mute-20-filled' : 'fluent:speaker-2-20-filled'"
-                    width="18px"
-                />
-            </button>
+            <div class="mini-player-controls__bottom-right">
+                <button
+                    type="button"
+                    v-ripple
+                    class="mini-player-controls__icon-btn"
+                    :class="{ 'mini-player-controls__icon-btn--accent': settingsStore.settings.selected_remote_device_id !== null }"
+                    :aria-label="castButtonLabel"
+                    v-ftooltip.top="castButtonLabel"
+                    @click.stop="castToDevice"
+                >
+                    <Icon
+                        :icon="settingsStore.settings.selected_remote_device_id !== null ? 'material-symbols:cast-connected-rounded' : 'material-symbols:cast-rounded'"
+                        width="18px"
+                    />
+                </button>
+                <button
+                    type="button"
+                    v-ripple
+                    class="mini-player-controls__icon-btn"
+                    :aria-label="playerStore.is_video_muted ? 'ミュート解除' : 'ミュート'"
+                    v-ftooltip.top="playerStore.is_video_muted ? 'ミュート解除' : 'ミュート'"
+                    @click.stop="toggleMute"
+                >
+                    <Icon
+                        :icon="playerStore.is_video_muted ? 'fluent:speaker-mute-20-filled' : 'fluent:speaker-2-20-filled'"
+                        width="18px"
+                    />
+                </button>
+            </div>
         </div>
 
         <div class="mini-player-controls__progress" aria-hidden="true">
@@ -131,8 +147,11 @@
 <script lang="ts" setup>
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
 import playbackSession from '@/services/player/PlaybackSessionController';
+import { requestRemoteDeviceMenuOpen, selectedRemoteDeviceName } from '@/services/RemoteControlUI';
+import { handoffCurrentPlaybackToDevice } from '@/services/RemoteHandoff';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
@@ -145,6 +164,8 @@ const props = defineProps<{
 const channelsStore = useChannelsStore();
 const playerStore = usePlayerStore();
 const settingsStore = useSettingsStore();
+const route = useRoute();
+const router = useRouter();
 
 const is_controls_visible = ref(false);
 let hide_timer_id: number | null = null;
@@ -206,6 +227,24 @@ const toggleMute = () => playbackSession.toggleMute();
 const seekRelative = (seconds: number) => playbackSession.seekRelative(seconds);
 const syncLive = () => playbackSession.syncLive();
 
+const castButtonLabel = computed(() => {
+    if (settingsStore.settings.selected_remote_device_id !== null) {
+        return selectedRemoteDeviceName.value
+            ? `${selectedRemoteDeviceName.value} へ再生を送る`
+            : '接続中のテレビへ再生を送る';
+    }
+    return 'テレビで再生';
+});
+
+const castToDevice = () => {
+    const device_id = settingsStore.settings.selected_remote_device_id;
+    if (device_id !== null) {
+        void handoffCurrentPlaybackToDevice(device_id, route, router);
+        return;
+    }
+    requestRemoteDeviceMenuOpen();
+};
+
 const switchChannel = (direction: 'previous' | 'next') => {
     const reversed = settingsStore.settings.tv_channel_up_down_buttons_reverse;
     const target_channel = direction === 'previous'
@@ -262,6 +301,12 @@ const switchChannel = (direction: 'previous' | 'next') => {
         gap: 6px;
     }
 
+    &__bottom-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
     &__center {
         display: flex;
         align-items: center;
@@ -298,6 +343,10 @@ const switchChannel = (direction: 'previous' | 'next') => {
             width: 44px;
             height: 44px;
             background: rgba(18, 16, 20, 0.78);
+        }
+
+        &--accent {
+            color: rgb(var(--v-theme-primary));
         }
     }
 

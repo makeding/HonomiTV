@@ -88,11 +88,16 @@ export async function handoffCurrentPlaybackToDevice(
     const sent = await RemoteControl.sendOpenCommand(device_id, command);
     if (sent === false) return 'Failure';
 
-    // 引き継ぎ完了。ローカル側の再生セッションを明示的に終了してから (視聴画面にいた場合のみ) 一覧ページへ戻る
+    // 引き継ぎ完了。ローカル側の再生セッションを明示的に終了してから (視聴画面にいた場合のみ) 直前の通常ページまたは一覧ページへ戻る
+    const browse_return_path = player_store.last_browse_path &&
+        !player_store.last_browse_path.startsWith('/tv/watch/') &&
+        !player_store.last_browse_path.startsWith('/videos/watch/')
+        ? player_store.last_browse_path
+        : back_path;
     await playbackSession.stop();
     Message.success('テレビへ再生を引き継ぎました。');
-    if (back_path !== null) {
-        await router.push({path: back_path});
+    if (back_path !== null && browse_return_path !== null) {
+        await router.push({path: browse_return_path});
     }
     return 'Success';
 }
