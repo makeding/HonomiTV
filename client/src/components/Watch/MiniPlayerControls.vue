@@ -203,11 +203,6 @@ const progressPercent = computed(() => {
 });
 
 const onBackdropClick = () => {
-    // スマホ縦画面のコンパクトバーでは、映像サムネイルのタップでそのままフル画面へ展開する
-    if (Utils.isSmartphoneVertical()) {
-        void expand();
-        return;
-    }
     // タッチデバイスでは1回目のタップで操作オーバーレイを出し、表示中の再タップで拡大する
     if (Utils.isTouchDevice() && is_controls_visible.value === false && playerStore.is_video_paused === false) {
         is_controls_visible.value = true;
@@ -275,22 +270,15 @@ const switchChannel = (direction: 'previous' | 'next') => {
     z-index: 12;
     cursor: pointer;
 
-    &:hover,
+    @media (hover: hover) and (pointer: fine) {
+        &:hover {
+            opacity: 1;
+        }
+    }
+
     &:focus-within,
     &--visible {
         opacity: 1;
-    }
-
-    // スマホ縦画面では左端の 100x56 プレビュー上にはボタンを置かず、タップで展開のみ行う
-    @include smartphone-vertical {
-        padding: 0;
-        background: transparent;
-        opacity: 0;
-        &:hover,
-        &:focus-within,
-        &--visible {
-            opacity: 0;
-        }
     }
 
     &__top,
@@ -386,10 +374,6 @@ const switchChannel = (direction: 'previous' | 'next') => {
         height: 3px;
         background: rgba(255, 255, 255, 0.22);
         pointer-events: none;
-
-        @include smartphone-vertical {
-            display: none;
-        }
     }
 
     &__progress-fill {

@@ -701,14 +701,14 @@ export default defineComponent({
     .watch-player__data-status {
         display: none !important;
     }
-    .watch-player__background-logo {
-        height: 16px !important;
-        right: 12px !important;
-        bottom: 10px !important;
+    .watch-player .watch-player__background-logo {
+        height: 20px !important;
+        right: 16px !important;
+        bottom: 14px !important;
     }
-    .watch-player__buffering {
-        width: 30px !important;
-        height: 30px !important;
+    .watch-player .watch-player__buffering {
+        width: 36px !important;
+        height: 36px !important;
     }
 }
 
@@ -753,33 +753,35 @@ export default defineComponent({
         bottom: 20px;
         width: 384px;
         height: auto !important;
-        border-radius: 12px;
+        border-radius: 14px;
         border-bottom: none !important;
         background: rgb(var(--v-theme-background-lighten-1)) !important;
         box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
-        z-index: 40;
+        z-index: 1020;
         touch-action: none;
         view-transition-name: watch-mini-player;
 
         @include tablet-vertical {
             right: 14px;
             bottom: 14px;
-            width: 320px;
+            width: 336px;
         }
         @include smartphone-horizontal {
             right: 12px;
             bottom: 12px;
-            width: 288px;
+            width: 296px;
         }
         @include smartphone-vertical {
-            left: 0;
-            right: 0;
-            bottom: calc(56px + env(safe-area-inset-bottom));
-            width: 100%;
-            height: 56px !important;
-            border-radius: 0;
-            box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.35), 0 -1px 0 rgba(255, 255, 255, 0.08);
-            z-index: 9;
+            left: 10px;
+            right: 10px;
+            bottom: calc(56px + env(safe-area-inset-bottom) + 10px);
+            width: calc(100% - 20px);
+            max-width: 420px;
+            margin-left: auto;
+            height: auto !important;
+            border-radius: 14px;
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
+            z-index: 1020;
         }
     }
 
@@ -894,7 +896,7 @@ export default defineComponent({
     }
 
     // ミニプレイヤー表示時はナビゲーション・ヘッダー・右パネルを非表示にし、
-    // 同じ .watch-player DOM をそのまま右下カード (スマホ縦画面では下部バー) として配置する
+    // 同じ .watch-player DOM をそのままフローティング 16:9 カードとして配置する
     &.watch-container--mini {
         flex-direction: column;
         width: 100% !important;
@@ -914,25 +916,7 @@ export default defineComponent({
             background: #000000;
             cursor: pointer !important;
             overflow: hidden;
-        }
-
-        @include smartphone-vertical {
-            flex-direction: row !important;
-            align-items: center;
-            height: 56px !important;
-
-            .watch-content {
-                width: 100px;
-                height: 56px;
-                aspect-ratio: 16 / 9;
-                z-index: auto;
-            }
-        }
-        @include smartphone-vertical-short {
-            .watch-content {
-                width: 88px;
-                height: 56px;
-            }
+            z-index: auto;
         }
     }
 }

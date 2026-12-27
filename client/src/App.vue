@@ -191,11 +191,16 @@ body header + main {
         padding-bottom: calc(env(safe-area-inset-bottom) + 56px) !important;
     }
 }
-html:has(.watch-container--mini):not(:has(.watch-shell-container--hidden-for-pip)) body header + main,
+html:has(.watch-container--mini):not(:has(.watch-shell-container--hidden-for-pip)) body header + main {
+    @include smartphone-vertical {
+        // スマホ縦画面のフローティング 16:9 ミニプレイヤーカード分の余白を追加して、一覧最下部が隠れないようにする
+        padding-bottom: calc(env(safe-area-inset-bottom) + 56px + 290px) !important;
+    }
+}
 html:has(.cast-mini-player) body header + main {
     @include smartphone-vertical {
-        // スマホ縦画面のミニプレイヤーバー / Cast ミニバー (56px) 分の余白を追加して、一覧最下部が隠れないようにする
-        padding-bottom: calc(env(safe-area-inset-bottom) + 56px + 56px) !important;
+        // スマホ縦画面のフローティング Cast ミニカード分の余白を追加する
+        padding-bottom: calc(env(safe-area-inset-bottom) + 56px + 124px) !important;
     }
 }
 

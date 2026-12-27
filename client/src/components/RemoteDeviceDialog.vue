@@ -2510,12 +2510,12 @@ watch(remoteDeviceMenuOpenRequest, () => {
     right: 20px;
     bottom: 20px;
     width: 356px;
-    border-radius: 12px;
+    border-radius: 14px;
     background: rgb(var(--v-theme-background-lighten-1));
     color: rgb(var(--v-theme-text));
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.08);
     overflow: hidden;
-    z-index: 39;
+    z-index: 1019;
     user-select: none;
     touch-action: none;
     view-transition-name: watch-mini-player;
@@ -2544,14 +2544,16 @@ watch(remoteDeviceMenuOpenRequest, () => {
     }
 
     @include smartphone-vertical {
-        left: 0;
-        right: 0;
-        bottom: calc(56px + env(safe-area-inset-bottom));
-        width: 100%;
-        height: 56px;
-        border-radius: 0;
-        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.35), 0 -1px 0 rgba(255, 255, 255, 0.08);
-        z-index: 9;
+        left: 10px;
+        right: 10px;
+        bottom: calc(56px + env(safe-area-inset-bottom) + 10px);
+        width: calc(100% - 20px);
+        max-width: 420px;
+        margin-left: auto;
+        height: auto;
+        border-radius: 14px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
+        z-index: 1019;
     }
 
     &__header {
@@ -2562,10 +2564,6 @@ watch(remoteDeviceMenuOpenRequest, () => {
         padding: 6px 8px 5px 12px;
         background: rgba(var(--v-theme-primary), 0.12);
         border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-
-        @include smartphone-vertical {
-            display: none;
-        }
     }
 
     &__device {
@@ -2756,36 +2754,16 @@ watch(remoteDeviceMenuOpenRequest, () => {
 
         &--mobile-only {
             display: none;
-            @include smartphone-vertical {
-                display: inline-flex;
-                width: 36px;
-                height: 36px;
-            }
         }
     }
 
     &__progress {
         height: 3px;
         background: rgba(255, 255, 255, 0.16);
-
-        @include smartphone-vertical {
-            display: none;
-        }
     }
 
     &__mobile-progress {
         display: none;
-
-        @include smartphone-vertical {
-            display: block;
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 2px;
-            background: rgba(255, 255, 255, 0.14);
-            pointer-events: none;
-        }
     }
 
     &__progress-fill {
