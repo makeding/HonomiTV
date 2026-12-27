@@ -613,6 +613,10 @@ class RemoteCommandSetCMSkipMode(BaseModel):
 class RemoteCommandVolume(BaseModel):
     type: Literal['VolumeUp', 'VolumeDown', 'VolumeMute']
 
+class RemoteCommandSetVolume(BaseModel):
+    type: Literal['SetVolume']
+    volume: Annotated[int, Field(ge=0, le=100)]
+
 
 # テレビ側へ一時的な N〇K 除外の実行を依頼する。
 # 有効期間は製品契約で 30 分に固定されているため、ブラウザから任意の秒数を渡せないよう Literal で制約する。
@@ -646,7 +650,7 @@ class RemoteCommandDataBroadcastKey(BaseModel):
 RemoteCommand = Annotated[
     RemoteCommandOpenLive | RemoteCommandOpenRecording | RemoteCommandPlayback | RemoteCommandTrackSkip |
     RemoteCommandSeekRelative | RemoteCommandSeekTo | RemoteCommandSkipChapter | RemoteCommandSkipCM |
-    RemoteCommandSetCMSkipMode | RemoteCommandVolume | RemoteCommandEnableTemporaryNHKHide | RemoteCommandSelectSource |
+    RemoteCommandSetCMSkipMode | RemoteCommandVolume | RemoteCommandSetVolume | RemoteCommandEnableTemporaryNHKHide | RemoteCommandSelectSource |
     RemoteCommandCycleAudioTrack | RemoteCommandToggleSubtitle | RemoteCommandCycleSubtitleLanguage |
     RemoteCommandSetPlaybackSpeed | RemoteCommandCyclePlaybackSpeed | RemoteCommandToggleKaraoke |
     RemoteCommandDataBroadcastKey,

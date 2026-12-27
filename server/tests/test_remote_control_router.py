@@ -287,6 +287,33 @@ class RemoteControlRouterAsyncTest(unittest.IsolatedAsyncioTestCase):
             'command': {'type': 'VolumeUp'},
         })
 
+    async def test_set_volume_command_is_validated_and_forwarded(self) -> None:
+        """0〜100 の直接音量指定コマンドを検証してテレビへ転送する。"""
+
+        remote_command_adapter = TypeAdapter(schemas.RemoteCommand)
+        with self.assertRaises(ValidationError):
+            remote_command_adapter.validate_python({'type': 'SetVolume', 'volume': -1})
+        with self.assertRaises(ValidationError):
+            remote_command_adapter.validate_python({'type': 'SetVolume', 'volume': 101})
+
+        websocket = AsyncMock()
+        REMOTE_DEVICE_CONNECTIONS[(1, 'living-room')] = RemoteDeviceConnection(
+            device_id='living-room',
+            device_name='リビング',
+            user_id=1,
+            websocket=websocket,
+        )
+        command = remote_command_adapter.validate_python({'type': 'SetVolume', 'volume': 65})
+
+        with patch('app.routers.RemoteControlRouter.RemoteVisitor', AsyncMock(return_value=(1, False))):
+            response = await RemoteCommandAPI(command, MagicMock(), 'living-room')
+
+        websocket.send_json.assert_awaited_once_with({
+            'type': 'Command',
+            'command_id': response.command_id,
+            'command': {'type': 'SetVolume', 'volume': 65},
+        })
+
     async def test_temporary_nhk_exclusion_command_is_forwarded_with_literal_duration(self) -> None:
         """ジェスチャー起点の一時除外も既存の認証済み WebSocket で転送する。"""
 
