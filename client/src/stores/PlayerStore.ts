@@ -11,6 +11,32 @@ import useSettingsStore from '@/stores/SettingsStore';
 
 
 /**
+ * 再生セッションの対象
+ * ルーティング URL と分離して保持し、通常視聴とミニプレイヤー間で同じ再生セッションを維持する
+ */
+export type PlaybackTarget =
+    | {
+        mode: 'Live';
+        display_channel_id: string;
+    }
+    | {
+        mode: 'Video';
+        video_id: number;
+        source?: 'offline';
+        seek_seconds?: number | null;
+        is_url_playback_position?: boolean;
+    };
+
+/**
+ * プレイヤーシェルの表示形態
+ * - hidden: 再生セッションなし
+ * - expanded: フル視聴画面として表示
+ * - mini: 画面隅/下部に縮小したミニプレイヤーとして表示
+ */
+export type PlayerPresentation = 'hidden' | 'expanded' | 'mini';
+
+
+/**
  * プレイヤーに関連するイベントの型
  * PlayerManager 側からのイベントも UI 側からのイベントも PlayerEvents を通じて行う
  */
@@ -69,9 +95,18 @@ export type PlayerEvents = {
 const usePlayerStore = defineStore('player', {
     state: () => ({
 
-        // 現在視聴画面を表示しているか
+        // 現在視聴セッションがアクティブか (通常視聴・ミニプレイヤーの双方で true)
         // 既定で表示していない
         is_watching: false,
+
+        // 現在の再生対象 (ルートではなくセッション側が所有する)
+        playback_target: null as PlaybackTarget | null,
+
+        // プレイヤーシェルの表示形態
+        presentation: 'hidden' as PlayerPresentation,
+
+        // 視聴画面へ入る直前に開いていた通常ページのフルパス (ミニプレイヤー化時の戻り先)
+        last_browse_path: null as string | null,
 
         // PlayerController が初期化されているか
         is_player_initialized: false,
@@ -173,6 +208,12 @@ const usePlayerStore = defineStore('player', {
         // 既定で再生中とする
         is_video_paused: false,
 
+        // プレイヤーの音量がミュート中か
+        is_video_muted: false,
+
+        // ビデオ視聴: プレイヤー側で確定している動画尺 (秒)。ミニプレイヤーの進捗バー表示に使用する
+        video_duration: 0,
+
         // プレイヤーの背景を表示するか
         // 既定で表示しない
         is_background_display: false,
@@ -214,24 +255,99 @@ const usePlayerStore = defineStore('player', {
         // UI 上と KeyboardShortcutManager の両方から操作する必要があるため PlayerStore に持たせている
         twitter_zoom_capture: null as ITweetCapture | null,
     }),
+    getters: {
+        // 現在の再生モード (未再生時は null)
+        playback_mode(): 'Live' | 'Video' | null {
+            return this.playback_target?.mode ?? null;
+        },
+
+        // フル視聴画面として表示中か
+        is_expanded(): boolean {
+            return this.is_watching && this.presentation === 'expanded';
+        },
+
+        // ミニプレイヤーとして表示中か
+        is_mini(): boolean {
+            return this.is_watching && this.presentation === 'mini';
+        },
+    },
     actions: {
 
         /**
-         * 視聴画面を開き、再生処理を開始する際に必ず呼び出さなければならない
+         * 視聴セッションを開始する際に呼び出す
          * 呼び出すと自動的に状態がリセットされ、is_watching が true になる
          */
-        startWatching(): void {
+        startWatching(
+            target: PlaybackTarget | null = null,
+            presentation: Exclude<PlayerPresentation, 'hidden'> = 'expanded',
+        ): void {
+            const previous_browse_path = this.last_browse_path;
             this.reset();
+            this.last_browse_path = previous_browse_path;
             this.is_watching = true;
+            this.playback_target = target;
+            this.presentation = presentation;
         },
 
         /**
-         * 視聴画面を閉じ、再生処理を終了する際に必ず呼び出さなければならない
+         * 視聴セッションを終了する際に呼び出す
          * 呼び出すと自動的に状態がリセットされ、is_watching が false になる
          */
         stopWatching(): void {
+            const previous_browse_path = this.last_browse_path;
             this.reset();
+            this.last_browse_path = previous_browse_path;
             this.is_watching = false;
+            this.playback_target = null;
+            this.presentation = 'hidden';
+        },
+
+        /**
+         * Live <-> Video のモード切り替え時に、視聴セッションを閉じずにモード固有の状態だけを初期化する
+         */
+        resetForModeSwitch(
+            target: PlaybackTarget,
+            presentation: Exclude<PlayerPresentation, 'hidden'> = 'expanded',
+        ): void {
+            this.is_player_initialized = false;
+            this.recorded_program = structuredClone(IRecordedProgramDefault);
+            this.video_playback_position = 0;
+            this.video_duration = 0;
+            this.is_data_broadcasting_display = false;
+            this.data_broadcasting_error = null;
+            this.is_hybridcast_display = false;
+            this.is_hybridcast_loading = false;
+            this.hybridcast_error = null;
+            this.hybridcast_available = false;
+            this.hybridcast_public_help_available = false;
+            this.is_data_broadcasting_panel_display = true;
+            this.is_remocon_display = false;
+            this.is_zapping = false;
+            this.is_player_setting_panel_open = false;
+            this.is_offline_playback = false;
+            this.offline_video = null;
+            this.is_loading = true;
+            this.is_video_buffering = true;
+            this.is_video_paused = false;
+            this.is_background_display = false;
+            this.background_url = '';
+            this.live_stream_status = null;
+            this.live_comment_init_failed_message = null;
+            this.video_comment_init_failed_message = null;
+            this.is_watching = true;
+            this.playback_target = target;
+            this.presentation = presentation;
+        },
+
+        /**
+         * プレイヤーシェルの表示形態を変更する
+         */
+        setPresentation(presentation: PlayerPresentation): void {
+            this.presentation = presentation;
+            if (presentation === 'hidden') {
+                this.is_watching = false;
+                this.playback_target = null;
+            }
         },
 
         /**
@@ -240,9 +356,12 @@ const usePlayerStore = defineStore('player', {
          */
         reset(): void {
             this.is_watching = false;
+            this.playback_target = null;
+            this.presentation = 'hidden';
             this.is_player_initialized = false;
             this.recorded_program = structuredClone(IRecordedProgramDefault);
             this.video_playback_position = 0;
+            this.video_duration = 0;
             this.is_virtual_keyboard_display = false;
             this.is_fullscreen = false;
             this.is_document_pip = false;
@@ -261,6 +380,11 @@ const usePlayerStore = defineStore('player', {
             })();
             this.is_data_broadcasting_display = false;
             this.data_broadcasting_error = null;
+            this.is_hybridcast_display = false;
+            this.is_hybridcast_loading = false;
+            this.hybridcast_error = null;
+            this.hybridcast_available = false;
+            this.hybridcast_public_help_available = false;
             this.tv_panel_active_tab = useSettingsStore().settings.tv_panel_active_tab;
             this.video_panel_active_tab = useSettingsStore().settings.video_panel_active_tab;
             this.twitter_active_tab = useSettingsStore().settings.twitter_active_tab;
@@ -273,12 +397,16 @@ const usePlayerStore = defineStore('player', {
             this.is_loading = true;
             this.is_video_buffering = true;
             this.is_video_paused = false;
+            this.is_video_muted = false;
             this.is_background_display = false;
             this.background_url = '';
             this.shortcut_key_modal = false;
+            this.lshaped_screen_crop_settings_modal = false;
             this.live_stream_status = null;
             this.live_comment_init_failed_message = null;
+            this.video_comment_init_failed_message = null;
             this.twitter_captures = [];
+            this.twitter_selected_capture_blobs = [];
             this.twitter_zoom_capture_modal = false;
             this.twitter_zoom_capture = null;
         }

@@ -1,6 +1,7 @@
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router';
 
 import Message from '@/message';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import RemoteControl, { type RemoteCommand } from '@/services/RemoteControl';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
@@ -39,51 +40,59 @@ export async function handoffCurrentPlaybackToDevice(
     router: Router,
 ): Promise<RemoteHandoffResult> {
 
-    // 視聴画面ごとに、引き継ぐコンテンツを表す Open コマンドを組み立てる
-    // URL のパラメータを再生対象の一次情報とし、ストアは capability と再生位置の補完に使う
+    // 視聴画面またはミニプレイヤーで再生中のコンテンツから、引き継ぐ Open コマンドを組み立てる
     let command: Extract<RemoteCommand, {type: 'OpenLive' | 'OpenRecording'}> | null = null;
-    // 引き継ぎ完了後に戻る一覧ページ。テレビ操作メニュー (リモコン) が常に使えるページ
-    let back_path = '/tv/';
+    // 視聴画面にいた場合だけ一覧ページへ戻す。ミニプレイヤー中は現在の閲覧ページに留める
+    let back_path: string | null = null;
 
+    const player_store = usePlayerStore();
     if (route.name === 'TV Watch' && typeof route.params.display_channel_id === 'string') {
-        // チャンネルごとの capability を確認し、テレビへの送信に対応していないチャンネル (未対応 IPTV など) は引き継がない。
-        // チャンネルストアは視聴画面の初期化時に必ず更新されているため、ここから直接参照できる
         const channel = useChannelsStore().channel.current;
         if (channel.capabilities.remote_playback === false) {
             Message.warning('このチャンネルはテレビへの送信に対応していません。テレビ操作メニューで接続を解除するとブラウザで視聴できます。');
             return 'Unsupported';
         }
         command = {type: 'OpenLive', display_channel_id: route.params.display_channel_id};
+        back_path = '/tv/';
 
     } else if (route.name === 'Videos Watch' && typeof route.params.video_id === 'string' &&
         /^[1-9]\d*$/.test(route.params.video_id)) {
-        // URL 上の録画番組 ID と、PlayerController が随時更新する最新の再生位置をそのまま送る。
-        // 一時停止中でも timeupdate で更新済みの位置が残っているため、止めていた位置から再生を引き継げる。
-        // 追っかけ再生中は数秒程度のズレが生じ得るが、テレビ側はキーフレーム単位で着地するため許容する
         command = {
             type: 'OpenRecording',
             recorded_program_id: Number(route.params.video_id),
-            position_seconds: usePlayerStore().video_playback_position,
+            position_seconds: player_store.video_playback_position,
         };
         back_path = '/videos/';
+
+    } else if (player_store.is_watching === true && player_store.playback_target !== null) {
+        if (player_store.playback_target.mode === 'Live') {
+            const channel = useChannelsStore().channel.current;
+            if (channel.capabilities.remote_playback === false) {
+                Message.warning('このチャンネルはテレビへの送信に対応していません。テレビ操作メニューで接続を解除するとブラウザで視聴できます。');
+                return 'Unsupported';
+            }
+            command = {type: 'OpenLive', display_channel_id: player_store.playback_target.display_channel_id};
+        } else {
+            command = {
+                type: 'OpenRecording',
+                recorded_program_id: player_store.playback_target.video_id,
+                position_seconds: player_store.video_playback_position,
+            };
+        }
     }
 
-    // 視聴画面以外にいるときは引き継がない。テレビ操作メニューの通常動作 (操作対象テレビの選択) のみが行われる
+    // 視聴画面でもミニプレイヤー再生中でもないときは引き継がない
     if (command === null) return 'NotWatching';
 
-    // 送信に失敗した場合 (テレビがオフラインなど) はブラウザ側の再生を続けられるよう、視聴画面に留まる
+    // 送信に失敗した場合 (テレビがオフラインなど) はブラウザ側の再生を続けられるよう、視聴状態を維持する
     const sent = await RemoteControl.sendOpenCommand(device_id, command);
     if (sent === false) return 'Failure';
 
-    // フルスクリーン中なら解除してから一覧ページへ戻る。
-    // フルスクリーンは視聴画面全体 (document.body) に適用されるため、解除しないと遷移先の一覧ページまでフルスクリーンのままになってしまう。
-    // Fullscreen API 非対応の環境 (iOS Safari など) では fullscreenElement も exitFullscreen も存在しないため、存在確認をしてから解除する
-    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
-        await document.exitFullscreen().catch(() => undefined);
-    }
-
-    // 引き継ぎ完了。視聴画面を離れることでブラウザ側のストリーミングも破棄される
+    // 引き継ぎ完了。ローカル側の再生セッションを明示的に終了してから (視聴画面にいた場合のみ) 一覧ページへ戻る
+    await playbackSession.stop();
     Message.success('テレビへ再生を引き継ぎました。');
-    await router.push({path: back_path});
+    if (back_path !== null) {
+        await router.push({path: back_path});
+    }
     return 'Success';
 }

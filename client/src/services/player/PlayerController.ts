@@ -320,6 +320,7 @@ class PlayerController {
         default_quality: string | null;
         playback_rate: number | null;
         seek_seconds: number | null;
+        is_url_playback_position?: boolean;
     } = {default_quality: null, playback_rate: null, seek_seconds: null}): Promise<void> {
         if (this.disposed) return;
         const generation = ++this.initialization_generation;
@@ -351,6 +352,7 @@ class PlayerController {
         default_quality: string | null;
         playback_rate: number | null;
         seek_seconds: number | null;
+        is_url_playback_position?: boolean;
     } = {
         default_quality: null,
         playback_rate: null,
@@ -473,17 +475,18 @@ class PlayerController {
         let seek_seconds = options.seek_seconds;
         let is_initial_video_playback_without_history = false;
         // URL で指定された再生位置から再生を始めるか (視聴履歴からの再開と区別し、続きからの通知を視聴履歴のときだけ出すため)
-        let is_url_playback_position = false;
+        let is_url_playback_position = options.is_url_playback_position === true;
         if (seek_seconds === null) {
             if (this.playback_mode === 'Video') {
                 const history = settings_store.settings.watched_history.find(
                     history => history.video_id === player_store.recorded_program.id
                 );
                 // URL で再生位置 (録画ファイルの先頭からの秒数) が指定されたときは、視聴履歴より優先してその位置から再生を開始する
-                // キャプチャの「この場面から再生」などから使う
-                const url_params = new URLSearchParams(window.location.search);
-                const playback_position = Number(url_params.get('playback_position'));
-                if (url_params.has('playback_position') && Number.isFinite(playback_position)) {
+                // キャプチャの「この場面から再生」などから使う (通常視聴ルート表示中のみフォールバック参照)
+                const is_video_watch_location = window.location.pathname.startsWith('/videos/watch/');
+                const url_params = is_video_watch_location ? new URLSearchParams(window.location.search) : null;
+                const playback_position = url_params !== null ? Number(url_params.get('playback_position')) : NaN;
+                if (url_params !== null && url_params.has('playback_position') && Number.isFinite(playback_position)) {
                     seek_seconds = Math.max(0, playback_position);
                     is_url_playback_position = true;
                     console.log(`\u001b[31m[PlayerController] Seeking to ${seek_seconds} seconds. (URL Playback Position)`);
@@ -1398,11 +1401,14 @@ class PlayerController {
         if (is_saved_muted === true) {
             this.player.muted(true);
         }
+        player_store.is_video_muted = this.player.video.muted;
 
         // DPlayer 側で音量やミュート状態が変わったとき、次回起動時に使うミュート状態を保存する
         // スマホ向け UI ではミュートを解除する音量ボタンが表示されないため、PC 向け UI の状態だけを保存する
         this.player.on('volumechange', () => {
-            if (this.player === null || this.player.container.classList.contains('dplayer-mobile') === true) return;
+            if (this.player === null) return;
+            player_store.is_video_muted = this.player.video.muted;
+            if (this.player.container.classList.contains('dplayer-mobile') === true) return;
             if (this.is_live_startup_temporary_muted === true) return;
             localStorage.setItem('dplayer-is-muted', this.player.video.muted ? 'true' : 'false');
         });
@@ -2427,12 +2433,22 @@ class PlayerController {
 
         // ビデオ視聴時のみ実行する処理
         if (this.playback_mode === 'Video') {
+            const sync_video_duration = () => {
+                if (!this.player || !this.player.video) return;
+                if (Number.isFinite(this.player.video.duration) && this.player.video.duration > 0) {
+                    player_store.video_duration = this.player.video.duration;
+                }
+            };
+            this.player.on('loadedmetadata', sync_video_duration);
+            this.player.on('durationchange', sync_video_duration);
+            sync_video_duration();
 
             // 再生位置の変更（再生の進行状況）を Comment.vue にイベントとして通知する
             this.player.on('timeupdate', () => {
                 if (!this.player || !this.player.video) {
                     return;
                 }
+                sync_video_duration();
                 // テレビへの再生引き継ぎ (RemoteHandoff) が視聴画面の外から現在位置を読めるよう、随時 PlayerStore へも反映する
                 player_store.video_playback_position = this.player.video.currentTime;
                 player_store.event_emitter.emit('PlaybackPositionChanged', {
@@ -2535,6 +2551,10 @@ class PlayerController {
             if (this.player.fullScreen.isFullScreen()) {
                 this.player.fullScreen.cancel();
                 return;
+            }
+            // ミニプレイヤー表示中にフルスクリーンを要求された場合は、先に通常視聴へ展開する
+            if (player_store.is_mini) {
+                player_store.presentation = 'expanded';
             }
             // フルスクリーンをリクエスト
             // Safari は webkit のベンダープレフィックスが必要
@@ -2887,8 +2907,9 @@ class PlayerController {
 
             // コメント描画領域の高さがしきい値より小さい場合、コメント描画領域のアスペクト比を狭める
             // しきい値はデバイスの画面サイズや向きによって異なる
-            // スマホ縦画面ではコメント描画領域を狭める必要がある上部のヘッダーがないため、しきい値を 0 にする
-            const threshold = Utils.isSmartphoneVertical() ? 0 : Utils.isSmartphoneHorizontal() ? 50 : 66;
+            // ミニプレイヤーやスマホ縦画面ではコメント描画領域を狭める必要がある上部のヘッダーがないため、しきい値を 0 にする
+            const player_store = usePlayerStore();
+            const threshold = (player_store.is_mini || Utils.isSmartphoneVertical()) ? 0 : Utils.isSmartphoneHorizontal() ? 50 : 66;
             if (letter_box_height < threshold) {
 
                 // コメント描画領域に必要な上下マージン
@@ -3321,6 +3342,58 @@ class PlayerController {
         }
 
         return false;
+    }
+
+
+    /**
+     * ミニプレイヤー UI など外部から再生/一時停止を切り替える
+     */
+    public togglePlayPause(): void {
+        if (this.player === null) return;
+        this.player.toggle();
+    }
+
+
+    /**
+     * ミニプレイヤー UI など外部からミュートを切り替える
+     */
+    public toggleMute(): void {
+        if (this.player === null || !this.player.video) return;
+        if (this.player.container.classList.contains('dplayer-mobile')) {
+            this.player.video.muted = !this.player.video.muted;
+        } else {
+            this.player.muted(!this.player.video.muted);
+        }
+        usePlayerStore().is_video_muted = this.player.video.muted;
+    }
+
+
+    /**
+     * ミニプレイヤー UI など外部から相対秒数シークを行う (ビデオ視聴用)
+     */
+    public seekRelative(delta_seconds: number): void {
+        if (this.player === null || !this.player.video || this.playback_mode !== 'Video') return;
+        const duration = Number.isFinite(this.player.video.duration) ? this.player.video.duration : Infinity;
+        const target_time = Math.min(Math.max(0, this.player.video.currentTime + delta_seconds), duration);
+        this.player.seek(target_time);
+    }
+
+
+    /**
+     * ミニプレイヤー UI など外部からライブストリームを同期する
+     */
+    public syncLive(): void {
+        if (this.player === null || this.playback_mode !== 'Live') return;
+        this.player.sync();
+    }
+
+
+    /**
+     * ミニプレイヤー化時などに DPlayer の設定パネルを閉じる
+     */
+    public hideSettingPanel(): void {
+        if (this.player === null) return;
+        this.player.setting.hide();
     }
 
 

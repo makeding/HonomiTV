@@ -16,6 +16,16 @@
             {{ProgramUtils.getProgramTime(playback_mode === 'Live' ? channelsStore.channel.current.program_present : playerStore.recorded_program, true)}}
         </span>
         <v-spacer></v-spacer>
+        <button
+            type="button"
+            v-ripple
+            class="watch-header__minimize"
+            v-ftooltip.bottom="'ミニプレイヤーに縮小 (I)'"
+            aria-label="ミニプレイヤーに縮小"
+            @click="minimizeToMiniPlayer"
+        >
+            <Icon icon="fluent:chevron-down-20-filled" width="21px" />
+        </button>
         <RemoteDeviceActivator class="watch-header__cast" />
         <span class="watch-header__now">
             <Icon v-if="is_showing_original_broadcast_time" class="watch-header__timeshift-icon" icon="fluent:history-16-regular" width="16px" />
@@ -31,6 +41,7 @@ import { defineComponent, PropType } from 'vue';
 import type { Dayjs } from 'dayjs';
 
 import RemoteDeviceActivator from '@/components/RemoteDeviceActivator.vue';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
@@ -62,6 +73,9 @@ export default defineComponent({
 
             // setTimeout の ID (beforeUnmount でクリアするために保持)
             update_time_timer_id: 0 as ReturnType<typeof setTimeout> | number,
+
+            // PlaybackPositionChanged リスナー参照 (解除用)
+            playback_position_handler: null as ((event: { playback_position: number }) => void) | null,
         };
     },
     computed: {
@@ -112,6 +126,9 @@ export default defineComponent({
                 this.updateTime();
             }, this.updateTimeCore());
         },
+        minimizeToMiniPlayer() {
+            void playbackSession.minimizeAndNavigate();
+        },
     },
     created() {
         // 初期表示の時刻を設定
@@ -121,16 +138,21 @@ export default defineComponent({
         }, 1000);
 
         // 録画再生時: 再生位置が変更されたときに playback_position を更新
-        this.playerStore.event_emitter.on('PlaybackPositionChanged', (event) => {
+        this.playback_position_handler = (event) => {
             this.playback_position = event.playback_position;
             // シーク時は即座に表示を更新
             if (this.is_showing_original_broadcast_time === true) {
                 this.time = this.formatTime(this.getOriginalBroadcastTime());
             }
-        });
+        };
+        this.playerStore.event_emitter.on('PlaybackPositionChanged', this.playback_position_handler);
     },
     beforeUnmount() {
         clearTimeout(this.update_time_timer_id);
+        if (this.playback_position_handler !== null) {
+            this.playerStore.event_emitter.off('PlaybackPositionChanged', this.playback_position_handler);
+            this.playback_position_handler = null;
+        }
     },
 });
 
@@ -315,6 +337,42 @@ export default defineComponent({
             flex-shrink: 0;
             margin-right: 4px;
             opacity: 0.8;
+        }
+    }
+
+    // ミニプレイヤーへ縮小するボタン
+    .watch-header__minimize {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        width: 40px;
+        height: 40px;
+        margin-right: 4px;
+        border: none;
+        border-radius: 50%;
+        background: transparent;
+        color: rgb(var(--v-theme-text));
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+
+        &:hover {
+            background: rgba(255, 255, 255, 0.12);
+        }
+
+        @include smartphone-horizontal {
+            width: 36px;
+            height: 36px;
+            margin-right: 2px;
+        }
+        @include smartphone-vertical {
+            width: 36px;
+            height: 36px;
+            margin-right: 0px;
+        }
+        // Document Picture-in-Picture ウインドウでは非表示
+        @media all and (display-mode: picture-in-picture) {
+            display: none;
         }
     }
 

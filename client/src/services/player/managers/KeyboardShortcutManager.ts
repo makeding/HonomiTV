@@ -3,7 +3,7 @@
 import DPlayer from 'dplayer';
 import { watch } from 'vue';
 
-import router from '@/router';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import PlayerManager from '@/services/player/PlayerManager';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
@@ -81,7 +81,8 @@ class KeyboardShortcutManager implements PlayerManager {
         this.abort_controller = new AbortController();
 
         // 視聴画面のルート要素を取得
-        const route_container_element = document.querySelector<HTMLDivElement>('.route-container')!;
+        const route_container_element = document.querySelector<HTMLDivElement>('.watch-shell-container') ??
+            document.querySelector<HTMLDivElement>('.route-container')!;
 
         // キャプチャボタンの HTML 要素を取得
         // KeyboardShortcutManager より先に CaptureManager が初期化されていることが前提
@@ -124,20 +125,23 @@ class KeyboardShortcutManager implements PlayerManager {
 
             // ↑: ライブ視聴: チャンネル切り替え設定に応じて前/次のチャンネルに切り替える
             {mode: 'Live', key: 'ArrowUp', repeat: false, ctrl: false, shift: false, alt: false, handler: () => {
-                player_store.is_zapping = true;  // ザッピング状態にする
                 const switch_channel = settings_store.settings.tv_channel_up_down_buttons_reverse
                     ? channels_store.channel.next
                     : channels_store.channel.previous;
-                router.push({path: `/tv/watch/${switch_channel.display_channel_id}`});
+                void playbackSession.switchLiveChannel(switch_channel.display_channel_id, { zapping: true });
             }},
 
             // ↓: ライブ視聴: チャンネル切り替え設定に応じて次/前のチャンネルに切り替える
             {mode: 'Live', key: 'ArrowDown', repeat: false, ctrl: false, shift: false, alt: false, handler: () => {
-                player_store.is_zapping = true;  // ザッピング状態にする
                 const switch_channel = settings_store.settings.tv_channel_up_down_buttons_reverse
                     ? channels_store.channel.previous
                     : channels_store.channel.next;
-                router.push({path: `/tv/watch/${switch_channel.display_channel_id}`});
+                void playbackSession.switchLiveChannel(switch_channel.display_channel_id, { zapping: true });
+            }},
+
+            // I: ミニプレイヤーへ縮小する (YouTube 互換)
+            {mode: 'Both', key: 'KeyI', repeat: false, ctrl: false, shift: false, alt: false, handler: () => {
+                void playbackSession.minimizeAndNavigate();
             }},
 
             // /(？): キーボードショートカットの一覧を表示する
@@ -383,6 +387,29 @@ class KeyboardShortcutManager implements PlayerManager {
                 return;
             }
 
+            // メインウインドウ上でミニプレイヤー表示中の間は、他ページの操作を妨げないよう通常の視聴ショートカットを無効化する
+            // I キーだけはフォーム入力外ならフル視聴画面への展開トグルとして受け付ける (Document PiP 側ウインドウでは従来通り有効)
+            if (this.document === window.document && player_store.is_expanded === false) {
+                const is_input_active = document.activeElement instanceof HTMLInputElement ||
+                    document.activeElement instanceof HTMLTextAreaElement ||
+                    (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable);
+                if (
+                    player_store.is_mini === true &&
+                    is_input_active === false &&
+                    event.code === 'KeyI' &&
+                    event.repeat === false &&
+                    event.ctrlKey === false &&
+                    event.metaKey === false &&
+                    event.shiftKey === false &&
+                    event.altKey === false
+                ) {
+                    void playbackSession.expand();
+                    event.preventDefault();
+                    event.stopPropagation();
+                }
+                return;
+            }
+
             // 仮想リモコン内にフォーカスがある間は、通常の視聴画面ショートカットを止めて
             // キーボード入力を仮想リモコンへ排他的に渡す。
             // これにより方向キーがチャンネル切り替えやシークと二重発火することを防ぐ。
@@ -497,10 +524,10 @@ class KeyboardShortcutManager implements PlayerManager {
                     // 切り替え先のチャンネルを取得する
                     const switch_channel = channels_store.getChannelByRemoconID(switch_channel_type, switch_remocon_id);
 
-                    // チャンネルが取得できていれば、ルーティングをそのチャンネルに置き換える
+                    // チャンネルが取得できていれば、ルーティングまたはミニプレイヤーのチャンネルを切り替える
                     // 押されたキーに対応するリモコン ID のチャンネルがない場合や、現在と同じチャンネル ID の場合は何も起こらない
                     if (switch_channel !== null && switch_channel.display_channel_id !== channels_store.display_channel_id) {
-                        router.push({path: `/tv/watch/${switch_channel.display_channel_id}`});
+                        void playbackSession.switchLiveChannel(switch_channel.display_channel_id);
 
                         // 既定のキーボードショートカットイベントをキャンセルして終了
                         event.preventDefault();

@@ -5,10 +5,16 @@ const mocks = vi.hoisted(() => ({
     push: vi.fn(),
     success: vi.fn(),
     warning: vi.fn(),
+    stopSession: vi.fn().mockResolvedValue(undefined),
     channels: {channel: {current: {capabilities: {remote_playback: true}}}},
-    player: {video_playback_position: 0},
+    player: {
+        is_watching: false,
+        playback_target: null as any,
+        video_playback_position: 0,
+    },
 }));
 vi.mock('@/message', () => ({default: {success: mocks.success, warning: mocks.warning}}));
+vi.mock('@/services/player/PlaybackSessionController', () => ({default: {stop: mocks.stopSession}}));
 vi.mock('@/services/RemoteControl', () => ({default: {sendOpenCommand: mocks.send}}));
 vi.mock('@/stores/ChannelsStore', () => ({default: () => mocks.channels}));
 vi.mock('@/stores/PlayerStore', () => ({default: () => mocks.player}));
@@ -25,7 +31,10 @@ describe('RemoteHandoff 視聴画面からのテレビへの再生引き継ぎ',
         mocks.send.mockResolvedValue(true);
         mocks.push.mockResolvedValue(undefined);
         mocks.channels.channel.current = {capabilities: {remote_playback: true}};
+        mocks.player.is_watching = false;
+        mocks.player.playback_target = null;
         mocks.player.video_playback_position = 0;
+        mocks.stopSession.mockResolvedValue(undefined);
     });
 
     it('ライブ視聴画面では表示中のチャンネルを送信し、一覧ページへ戻る', async () => {
@@ -73,5 +82,20 @@ describe('RemoteHandoff 視聴画面からのテレビへの再生引き継ぎ',
         expect(await handoffCurrentPlaybackToDevice('tv', route('Videos Watch', {video_id: '0'}), router)).toBe('NotWatching');
         expect(await handoffCurrentPlaybackToDevice('tv', route('Videos Watch', {video_id: 'abc'}), router)).toBe('NotWatching');
         expect(mocks.send).not.toHaveBeenCalled();
+    });
+
+    it('ミニプレイヤーで再生中なら他ページに居たままテレビへ引き継ぎ、ローカル再生を停止する', async () => {
+        mocks.player.is_watching = true;
+        mocks.player.playback_target = {mode: 'Video', video_id: 77};
+        mocks.player.video_playback_position = 98.5;
+        const result = await handoffCurrentPlaybackToDevice('tv', route('TimeTable'), router);
+        expect(result).toBe('Success');
+        expect(mocks.send).toHaveBeenCalledWith('tv', {
+            type: 'OpenRecording',
+            recorded_program_id: 77,
+            position_seconds: 98.5,
+        });
+        expect(mocks.stopSession).toHaveBeenCalledTimes(1);
+        expect(mocks.push).not.toHaveBeenCalled();
     });
 });

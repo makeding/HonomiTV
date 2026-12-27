@@ -344,7 +344,12 @@ router.beforeResolve(async (to, from, next) => {
     const startViewTransition = document.startViewTransition?.bind(document);
     // キャプチャの画面内での絞り込み・時間軸・1枚表示の切り替えは、画面全体の演出を省く。
     const is_same_capture_page = to.path.startsWith('/captures/') && to.path === from.path;
-    if (startViewTransition && !is_same_capture_page &&
+    // 視聴画面の出入り (フル表示 <-> ミニプレイヤー) は映像のちらつきを防ぐため View Transition を使わない
+    const is_watch_route_path = (route: { name?: unknown; path: string }) =>
+        route.name === 'TV Watch' || route.name === 'Videos Watch' ||
+        route.path.startsWith('/tv/watch/') || route.path.startsWith('/videos/watch/');
+    const involves_watch_route = is_watch_route_path(to) || is_watch_route_path(from);
+    if (startViewTransition && !is_same_capture_page && !involves_watch_route &&
         !no_transition_routes.some((route) => to.path.startsWith(route) && from.path.startsWith(route))) {
         // 非同期ガードは next() を呼ぶ前に完了してはいけない。
         // 画面遷移の完了ではなく、View Transition が更新処理を開始するまで待つ。

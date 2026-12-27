@@ -1,6 +1,12 @@
 <template>
-    <div class="route-container">
+    <div class="route-container watch-shell-container" :class="{
+        'watch-shell-container--expanded': playerStore.is_expanded,
+        'watch-shell-container--mini': playerStore.is_mini,
+        'watch-shell-container--hidden-for-pip': playerStore.is_mini && playerStore.is_document_pip,
+    }">
         <main class="watch-container" :class="{
+                'watch-container--expanded': playerStore.is_expanded,
+                'watch-container--mini': playerStore.is_mini,
                 'watch-container--control-display': playerStore.is_control_display,
                 'watch-container--panel-display': Utils.isSmartphoneVertical() || Utils.isTabletVertical() ? true :
                     playerStore.is_data_broadcasting_display ? playerStore.is_data_broadcasting_panel_display :
@@ -11,12 +17,14 @@
             }">
             <WatchNavigation />
             <div class="watch-content"
-                 @mousemove="playerStore.event_emitter.emit('SetControlDisplayTimer', {event: $event, is_player_region_event: true})"
-                 @touchmove="playerStore.event_emitter.emit('SetControlDisplayTimer', {event: $event, is_player_region_event: true})"
-                 @click="playerStore.event_emitter.emit('SetControlDisplayTimer', {event: $event, is_player_region_event: true})">
+                 @mousemove="onWatchContentEvent($event)"
+                 @touchmove="onWatchContentEvent($event)"
+                 @click="onWatchContentEvent($event)">
                 <WatchHeader :playback_mode="playback_mode" />
                 <WatchPlayer :playback_mode="playback_mode" />
+                <MiniPlayerControls v-if="playerStore.is_mini" :playback_mode="playback_mode" />
             </div>
+            <MiniPlayerInfoBar v-if="playerStore.is_mini" :playback_mode="playback_mode" />
             <WatchPanel :playback_mode="playback_mode" />
         </main>
         <KeyboardShortcutList :playback_mode="playback_mode" />
@@ -31,6 +39,8 @@ import { defineComponent, PropType } from 'vue';
 import WatchHeader from '@/components/Watch/Header.vue';
 import KeyboardShortcutList from '@/components/Watch/KeyboardShortcutList.vue';
 import LShapedScreenCropSettings from '@/components/Watch/LShapedScreenCropSettings.vue';
+import MiniPlayerControls from '@/components/Watch/MiniPlayerControls.vue';
+import MiniPlayerInfoBar from '@/components/Watch/MiniPlayerInfoBar.vue';
 import WatchNavigation from '@/components/Watch/Navigation.vue';
 import WatchPanel from '@/components/Watch/Panel.vue';
 import WatchPlayer from '@/components/Watch/Player.vue';
@@ -44,6 +54,8 @@ export default defineComponent({
     components: {
         KeyboardShortcutList,
         LShapedScreenCropSettings,
+        MiniPlayerControls,
+        MiniPlayerInfoBar,
         WatchHeader,
         WatchNavigation,
         WatchPanel,
@@ -70,40 +82,53 @@ export default defineComponent({
             handler() {
                 this.settingsStore.settings.showed_panel_last_time = this.playerStore.is_panel_display;
             }
-        }
+        },
+        // Virtual Keyboard API の制御はフル視聴画面表示中のみ有効化し、ミニプレイヤー中の通常画面の入力を妨げない
+        'playerStore.is_expanded': {
+            immediate: true,
+            handler(is_expanded: boolean) {
+                if ('virtualKeyboard' in navigator) {
+                    navigator.virtualKeyboard.overlaysContent = is_expanded;
+                    if (is_expanded === false) {
+                        this.playerStore.is_virtual_keyboard_display = false;
+                    }
+                }
+            }
+        },
     },
     // 開始時に実行
     created() {
 
-        // Virtual Keyboard API に対応している場合は、仮想キーボード周りの操作を自力で行うことをブラウザに伝える
-        // この視聴画面のみ
+        // Virtual Keyboard API に対応している場合は、仮想キーボードの開閉を検知する
         if ('virtualKeyboard' in navigator) {
-            navigator.virtualKeyboard.overlaysContent = true;
-            // 仮想キーボードが表示されたり閉じられたときのイベント
             navigator.virtualKeyboard.ongeometrychange = (event) => {
-                if (event.target.boundingRect.width === 0 && event.target.boundingRect.height === 0) {
+                if (!this.playerStore.is_expanded ||
+                    (event.target.boundingRect.width === 0 && event.target.boundingRect.height === 0)) {
                     this.playerStore.is_virtual_keyboard_display = false;
                 } else {
                     this.playerStore.is_virtual_keyboard_display = true;
                 }
             };
         }
-
-        // PlayerStore に視聴画面を開いたことを伝える
-        // 視聴画面に入るまでに変更されているかもしれない初期値を反映させる
-        this.playerStore.startWatching();
     },
     // 終了前に実行
     beforeUnmount() {
 
-        // PlayerStore に視聴画面を閉じたことを伝える
-        this.playerStore.stopWatching();
-
         // 仮想キーボード周りの操作をブラウザに戻す
         if ('virtualKeyboard' in navigator) {
             navigator.virtualKeyboard.overlaysContent = false;
+            navigator.virtualKeyboard.ongeometrychange = null;
         }
-    }
+    },
+    methods: {
+        onWatchContentEvent(event: Event): void {
+            if (this.playerStore.is_mini) return;
+            this.playerStore.event_emitter.emit('SetControlDisplayTimer', {
+                event,
+                is_player_region_event: true,
+            });
+        },
+    },
 });
 
 </script>
@@ -345,22 +370,107 @@ export default defineComponent({
     }
 }
 
+// ミニプレイヤー表示時は DPlayer 標準の操作 UI・通知・背景ロゴを抑制し、専用の軽量オーバーレイを使う
+.watch-container.watch-container--mini {
+    .watch-player__dplayer {
+        height: 100% !important;
+
+        .dplayer-controller,
+        .dplayer-controller-mask,
+        .dplayer-setting-box,
+        .dplayer-comment-box,
+        .dplayer-comment-setting-box,
+        .dplayer-notice,
+        .dplayer-info-panel,
+        .dplayer-mobile-icon-wrap,
+        .dplayer-bezel {
+            display: none !important;
+        }
+        .dplayer-video-wrap {
+            height: 100% !important;
+        }
+        .dplayer-danmaku {
+            max-height: 100% !important;
+            aspect-ratio: 16 / 9 !important;
+        }
+    }
+    .watch-player__button,
+    .watch-player__dplayer-setting-cover,
+    .watch-player__data-status {
+        display: none !important;
+    }
+    .watch-player__background-logo {
+        height: 16px !important;
+        right: 12px !important;
+        bottom: 10px !important;
+    }
+    .watch-player__buffering {
+        width: 30px !important;
+        height: 30px !important;
+    }
+}
+
 </style>
 <style lang="scss" scoped>
 
-.route-container {
-    height: 100vh !important;
-    height: 100dvh !important;
-    border-bottom: env(safe-area-inset-bottom) solid rgb(var(--v-theme-background));  // Home Indicator 分浮かせる余白の背景色
-    background: rgb(var(--v-theme-black)) !important;
+.watch-shell-container {
+    position: fixed;
     overflow: hidden;
-    // タブレット横画面・スマホ横画面のみ Home Indicator 分浮かせる余白の背景色を rgb(var(--v-theme-black)) にする
-    // 映像の左右の黒い余白と背景色を合わせる
-    @include tablet-horizontal {
-        border-bottom: env(safe-area-inset-bottom) solid rgb(var(--v-theme-black));
+
+    &.watch-shell-container--expanded {
+        inset: 0;
+        width: 100%;
+        height: 100vh !important;
+        height: 100dvh !important;
+        border-bottom: env(safe-area-inset-bottom) solid rgb(var(--v-theme-background));  // Home Indicator 分浮かせる余白の背景色
+        background: rgb(var(--v-theme-black)) !important;
+        z-index: 30;
+        // タブレット横画面・スマホ横画面のみ Home Indicator 分浮かせる余白の背景色を rgb(var(--v-theme-black)) にする
+        // 映像の左右の黒い余白と背景色を合わせる
+        @include tablet-horizontal {
+            border-bottom: env(safe-area-inset-bottom) solid rgb(var(--v-theme-black));
+        }
+        @include smartphone-horizontal {
+            border-bottom: env(safe-area-inset-bottom) solid rgb(var(--v-theme-black));
+        }
     }
-    @include smartphone-horizontal {
-        border-bottom: env(safe-area-inset-bottom) solid rgb(var(--v-theme-black));
+
+    &.watch-shell-container--mini {
+        right: 20px;
+        bottom: 20px;
+        width: 384px;
+        height: auto !important;
+        border-radius: 12px;
+        border-bottom: none !important;
+        background: rgb(var(--v-theme-background-lighten-1)) !important;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.08);
+        z-index: 40;
+        view-transition-name: watch-mini-player;
+
+        @include tablet-vertical {
+            right: 14px;
+            bottom: 14px;
+            width: 320px;
+        }
+        @include smartphone-horizontal {
+            right: 12px;
+            bottom: 12px;
+            width: 288px;
+        }
+        @include smartphone-vertical {
+            left: 0;
+            right: 0;
+            bottom: calc(56px + env(safe-area-inset-bottom));
+            width: 100%;
+            height: 56px !important;
+            border-radius: 0;
+            box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.35), 0 -1px 0 rgba(255, 255, 255, 0.08);
+            z-index: 9;
+        }
+    }
+
+    &.watch-shell-container--hidden-for-pip {
+        display: none !important;
     }
 }
 
@@ -464,6 +574,49 @@ export default defineComponent({
         cursor: none;
         @include smartphone-vertical {
             z-index: 5;  // スマホ縦画面のみ、シークバーのつまみを少しはみ出るように配置する
+        }
+    }
+
+    // ミニプレイヤー表示時はナビゲーション・ヘッダー・右パネルを非表示にし、
+    // 同じ .watch-player DOM をそのまま右下カード (スマホ縦画面では下部バー) として配置する
+    &.watch-container--mini {
+        flex-direction: column;
+        width: 100% !important;
+        height: auto !important;
+        transition: none;
+
+        .watch-navigation,
+        .watch-header,
+        .watch-panel {
+            display: none !important;
+        }
+
+        .watch-content {
+            width: 100%;
+            aspect-ratio: 16 / 9;
+            flex-shrink: 0;
+            background: #000000;
+            cursor: pointer !important;
+            overflow: hidden;
+        }
+
+        @include smartphone-vertical {
+            flex-direction: row !important;
+            align-items: center;
+            height: 56px !important;
+
+            .watch-content {
+                width: 100px;
+                height: 56px;
+                aspect-ratio: 16 / 9;
+                z-index: auto;
+            }
+        }
+        @include smartphone-vertical-short {
+            .watch-content {
+                width: 88px;
+                height: 56px;
+            }
         }
     }
 }

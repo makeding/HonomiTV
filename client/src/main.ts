@@ -15,6 +15,7 @@ import FloatingVue from '@/plugins/floating-vue';
 import vuetify from '@/plugins/vuetify';
 import router from '@/router';
 import OfflineVideos from '@/services/OfflineVideos';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import useSettingsStore, {
     getLocalStorageSettings,
     getNormalizedLocalClientSettings,
@@ -50,6 +51,9 @@ void useUserStore().fetchCloudflareIdentity();
 
 // Iconify (アイコン) のグローバルコンポーネントを登録
 app.component('Icon', Icon);
+
+// 視聴セッションのライフサイクルを Vue Router に接続する (初回遷移前に登録する)
+playbackSession.attachRouter(router);
 
 // Vue Router を使う
 app.use(router);

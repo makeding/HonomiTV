@@ -2,7 +2,7 @@
 
 import DPlayer from 'dplayer';
 
-import router from '@/router';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import PlayerManager from '@/services/player/PlayerManager';
 import Videos, { type IRecordedProgram } from '@/services/Videos';
 import useChannelsStore from '@/stores/ChannelsStore';
@@ -133,8 +133,8 @@ class MediaSessionManager implements PlayerManager {
                     artist: channels_store.channel.previous.name,
                     artwork: artwork,
                 });
-                // ルーティングを前のチャンネルに置き換える
-                await router.push({path: `/tv/watch/${channels_store.channel.previous.display_channel_id}`});
+                // 前のチャンネルに切り替え (ミニプレイヤー中は閲覧ページを維持したまま切り替え)
+                await playbackSession.switchLiveChannel(channels_store.channel.previous.display_channel_id);
             // ビデオ視聴: シリーズ番組の前の話数に切り替え
             } else {
                 const previous_program = await this.getAdjacentEpisode('previous');
@@ -146,7 +146,7 @@ class MediaSessionManager implements PlayerManager {
                     artist: previous_program.series_title ?? previous_program.title,
                     artwork: [{src: Videos.getThumbnailURL(previous_program), sizes: '480x270', type: 'image/webp'}],
                 });
-                await router.push({path: `/videos/watch/${previous_program.id}`});
+                await playbackSession.switchVideo(previous_program.id);
             }
         });
         // 次のトラックに移動
@@ -158,8 +158,8 @@ class MediaSessionManager implements PlayerManager {
                     artist: channels_store.channel.next.name,
                     artwork: artwork,
                 });
-                // ルーティングを次のチャンネルに置き換える
-                await router.push({path: `/tv/watch/${channels_store.channel.next.display_channel_id}`});
+                // 次のチャンネルに切り替え (ミニプレイヤー中は閲覧ページを維持したまま切り替え)
+                await playbackSession.switchLiveChannel(channels_store.channel.next.display_channel_id);
             // ビデオ視聴: シリーズ番組の次の話数に切り替え
             } else {
                 const next_program = await this.getAdjacentEpisode('next');
@@ -171,7 +171,7 @@ class MediaSessionManager implements PlayerManager {
                     artist: next_program.series_title ?? next_program.title,
                     artwork: [{src: Videos.getThumbnailURL(next_program), sizes: '480x270', type: 'image/webp'}],
                 });
-                await router.push({path: `/videos/watch/${next_program.id}`});
+                await playbackSession.switchVideo(next_program.id);
             }
         });
         // Picture-in-Picture モードに切り替える (Chrome 120 以降のみ対応)
