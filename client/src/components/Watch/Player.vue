@@ -364,6 +364,15 @@ const handleSettingCoverClick = () => {
                 &.dplayer-full-in-icon {
                     display: none !important;
                 }
+                // ミニプレイヤーボタンは Document PiP と狭小幅のスマホ縦画面 (ヘッダー左上の ⌄・下スワイプを使用) では非表示
+                &.dplayer-miniplayer-icon {
+                    @include smartphone-vertical {
+                        display: none !important;
+                    }
+                    @media all and (display-mode: picture-in-picture) {
+                        display: none !important;
+                    }
+                }
                 // Document Picture-in-Picture ウインドウでは非表示
                 &.dplayer-full-icon {
                     @media all and (display-mode: picture-in-picture) {

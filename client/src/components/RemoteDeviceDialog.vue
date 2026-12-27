@@ -495,7 +495,21 @@
     </v-menu>
 
     <!-- Cast 接続中かつブラウザ側でローカル再生していないときに表示する YouTube スタイルの Cast ミニカード -->
-    <div v-if="showCastMiniPlayer" class="cast-mini-player" :class="{ 'cast-mini-player--menu-open': isOpen }">
+    <div
+        v-if="showCastMiniPlayer"
+        class="cast-mini-player"
+        :class="{
+            'cast-mini-player--menu-open': isOpen,
+            'cast-mini-player--dragging': isCastDragging,
+            'cast-mini-player--settling': isCastSettling,
+        }"
+        :style="castMiniGestureStyle"
+        @pointerdown="onCastMiniPointerDown"
+        @pointermove="onCastMiniPointerMove"
+        @pointerup="onCastMiniPointerEnd"
+        @pointercancel="onCastMiniPointerCancel"
+        @click.capture="onCastMiniClickCapture"
+    >
         <div v-if="isSeekBarAvailable" class="cast-mini-player__mobile-progress" aria-hidden="true">
             <div class="cast-mini-player__progress-fill" :style="{ width: `${castProgressPercent}%` }"></div>
         </div>
@@ -640,6 +654,14 @@ import {
 import Series from '@/services/Series';
 import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
+import {
+    computeReleaseVelocityY,
+    isSwipeIgnoredTarget,
+    prefersReducedMotion,
+    rubberband,
+    shouldCommitVerticalSwipe,
+    type SwipeSample,
+} from '@/utils/VerticalSwipeGesture';
 
 // 再生位置を補間するための更新間隔。テレビ側の State 送信は 5 秒周期なので、
 // この間隔で基点からの経過時間を足し込んで進捗バーを滑らかに進める
@@ -1108,6 +1130,150 @@ function toggleRemoteMenu(): void {
     }
 }
 
+// Cast ミニカードの上下スワイプ (上: リモコンを開く / 下: 接続を解除)
+const castDragOffsetY = ref(0);
+const castDragOpacity = ref(1);
+const isCastDragging = ref(false);
+const isCastSettling = ref(false);
+let castSwipeState: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    committed: boolean;
+    samples: SwipeSample[];
+    captureTarget: HTMLElement | null;
+} | null = null;
+let castSuppressNextClick = false;
+let castSettleTimer: number | null = null;
+
+const castMiniGestureStyle = computed((): Record<string, string> => {
+    if (castDragOffsetY.value === 0 && castDragOpacity.value === 1) return {};
+    if (prefersReducedMotion()) {
+        return castDragOpacity.value < 1 ? { opacity: String(castDragOpacity.value) } : {};
+    }
+    return {
+        transform: `translate3d(0, ${castDragOffsetY.value}px, 0)`,
+        opacity: String(castDragOpacity.value),
+    };
+});
+
+function resetCastGesture(animate: boolean): void {
+    if (castSettleTimer !== null) {
+        window.clearTimeout(castSettleTimer);
+        castSettleTimer = null;
+    }
+    castSwipeState = null;
+    isCastDragging.value = false;
+    isCastSettling.value = animate;
+    castDragOffsetY.value = 0;
+    castDragOpacity.value = 1;
+    if (animate) {
+        castSettleTimer = window.setTimeout(() => {
+            isCastSettling.value = false;
+            castSettleTimer = null;
+        }, 240);
+    }
+}
+
+function onCastMiniClickCapture(event: MouseEvent): void {
+    if (castSuppressNextClick) {
+        castSuppressNextClick = false;
+        event.preventDefault();
+        event.stopPropagation();
+    }
+}
+
+function onCastMiniPointerDown(event: PointerEvent): void {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (isSwipeIgnoredTarget(event.target)) return;
+    isCastSettling.value = false;
+    castSwipeState = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        committed: false,
+        samples: [{ y: event.clientY, time: event.timeStamp }],
+        captureTarget: event.currentTarget instanceof HTMLElement ? event.currentTarget : null,
+    };
+}
+
+function onCastMiniPointerMove(event: PointerEvent): void {
+    if (castSwipeState === null || castSwipeState.pointerId !== event.pointerId) return;
+    const dx = event.clientX - castSwipeState.startX;
+    const dy = event.clientY - castSwipeState.startY;
+    if (!castSwipeState.committed) {
+        if (Math.abs(dx) > 12 && Math.abs(dx) >= Math.abs(dy)) {
+            castSwipeState = null;
+            return;
+        }
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+            castSwipeState.committed = true;
+            isCastDragging.value = true;
+            try {
+                castSwipeState.captureTarget?.setPointerCapture(event.pointerId);
+            } catch {
+                // ignore
+            }
+        } else {
+            return;
+        }
+    }
+    castSwipeState.samples.push({ y: event.clientY, time: event.timeStamp });
+    if (castSwipeState.samples.length > 8) castSwipeState.samples.shift();
+
+    if (dy < 0) {
+        castDragOffsetY.value = -rubberband(-dy, 140);
+        castDragOpacity.value = 1;
+    } else {
+        castDragOffsetY.value = dy;
+        castDragOpacity.value = Math.max(0.2, 1 - dy / 110);
+    }
+}
+
+function onCastMiniPointerEnd(event: PointerEvent): void {
+    if (castSwipeState === null || castSwipeState.pointerId !== event.pointerId) return;
+    if (!castSwipeState.committed) {
+        castSwipeState = null;
+        return;
+    }
+    castSuppressNextClick = true;
+    window.setTimeout(() => { castSuppressNextClick = false; }, 120);
+
+    const velocityY = computeReleaseVelocityY(castSwipeState.samples);
+    const offsetY = event.clientY - castSwipeState.startY;
+    const shouldOpenRemote = shouldCommitVerticalSwipe({
+        offsetY,
+        velocityY,
+        direction: 'up',
+        distanceThreshold: 36,
+        velocityThreshold: 320,
+        projectedThreshold: 72,
+    });
+    const shouldDisconnect = shouldCommitVerticalSwipe({
+        offsetY,
+        velocityY,
+        direction: 'down',
+        distanceThreshold: 42,
+        velocityThreshold: 340,
+        projectedThreshold: 80,
+    });
+
+    if (shouldOpenRemote) {
+        resetCastGesture(true);
+        if (!isOpen.value) toggleRemoteMenu();
+    } else if (shouldDisconnect) {
+        resetCastGesture(false);
+        disconnect();
+    } else {
+        resetCastGesture(true);
+    }
+}
+
+function onCastMiniPointerCancel(event: PointerEvent): void {
+    if (castSwipeState === null || castSwipeState.pointerId !== event.pointerId) return;
+    resetCastGesture(true);
+}
+
 const currentSeriesId = computed(() => selectedPlaybackState.value.series_id ?? null);
 const isSeriesNavigationInProgress = ref(false);
 let artworkSingleTapTimer: number | null = null;
@@ -1531,6 +1697,7 @@ watch(() => [selectedDeviceId.value, selectedPlaybackState.value.artwork_hash, s
 });
 
 onBeforeUnmount(() => {
+    resetCastGesture(false);
     resetTemporaryNHKHide();
     resetSourceSelection();
     resetVolumeScrubState();
@@ -2350,7 +2517,19 @@ watch(remoteDeviceMenuOpenRequest, () => {
     overflow: hidden;
     z-index: 39;
     user-select: none;
+    touch-action: none;
     view-transition-name: watch-mini-player;
+
+    &--dragging {
+        will-change: transform, opacity;
+    }
+
+    &--settling {
+        transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+        @media (prefers-reduced-motion: reduce) {
+            transition: opacity 0.16s ease;
+        }
+    }
 
     @include tablet-vertical {
         right: 14px;

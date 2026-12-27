@@ -23,6 +23,7 @@ import LiveSessionPlaybackManager from '@/services/player/managers/LiveSessionPl
 import MediaSessionManager from '@/services/player/managers/MediaSessionManager';
 import RecordedCMSkipManager from '@/services/player/managers/RecordedCMSkipManager';
 import TLVDataBroadcastingManager from '@/services/player/managers/TLVDataBroadcastingManager';
+import playbackSession from '@/services/player/PlaybackSessionController';
 import {
     buildLiveOriginalMPEG2Quality,
     buildRecordedOriginalMPEG2Quality,
@@ -1434,6 +1435,9 @@ class PlayerController {
         // DPlayer の設定パネルを無理やり拡張し、KonomiTV 独自の項目を追加する
         this.setupSettingPanelHandler();
 
+        // DPlayer のコントロールバー右下に YouTube スタイルのミニプレイヤー縮小ボタンを追加する
+        this.setupMiniPlayerButtonHandler();
+
         // L字画面のクロップ設定が変更されたときのイベントハンドラーを登録する
         this.setupLShapedScreenCropHandler();
 
@@ -2747,6 +2751,37 @@ class PlayerController {
                 player_store.shortcut_key_modal = true;
             });
         }
+    }
+
+
+    /**
+     * DPlayer のコントロールバー右下にミニプレイヤー縮小ボタンを追加する
+     */
+    private setupMiniPlayerButtonHandler(): void {
+        assert(this.player !== null);
+        const existing_button = this.player.container.querySelector('.dplayer-miniplayer-icon');
+        if (existing_button !== null) {
+            existing_button.remove();
+        }
+        const anchor = this.player.container.querySelector('.dplayer-pip-icon') ??
+            this.player.container.querySelector('.dplayer-full-icon');
+        if (anchor === null) return;
+
+        anchor.insertAdjacentHTML('beforebegin', `
+            <button type="button" class="dplayer-icon dplayer-miniplayer-icon" aria-label="ミニプレイヤー (I)"
+                data-balloon-nofocus="" data-balloon-pos="up">
+                <span class="dplayer-icon-content">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+                        <path d="M21 3H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H3V5h18v14zm-10-7h9v6h-9z"/>
+                    </svg>
+                </span>
+            </button>
+        `);
+        const miniplayer_button = this.player.container.querySelector<HTMLButtonElement>('.dplayer-miniplayer-icon');
+        miniplayer_button?.addEventListener('click', (event) => {
+            event.stopPropagation();
+            void playbackSession.minimizeAndNavigate();
+        });
     }
 
 

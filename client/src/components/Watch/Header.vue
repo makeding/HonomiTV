@@ -1,8 +1,14 @@
 <template>
     <header class="watch-header" :class="{'watch-header--video': playback_mode === 'Video'}">
-        <router-link class="watch-header__back-icon" v-ripple :to="playback_mode === 'Live' ? '/tv/' : '/videos/'">
-            <Icon icon="fluent:chevron-left-12-filled" width="21px" />
-        </router-link>
+        <button
+            type="button"
+            class="watch-header__back-icon"
+            v-ripple
+            aria-label="ミニプレイヤーに縮小"
+            @click.stop="minimizeToMiniPlayer"
+        >
+            <Icon icon="fluent:chevron-down-20-filled" width="22px" />
+        </button>
         <div class="watch-header__broadcaster" v-if="playback_mode === 'Live'">
             <div class="ch-sprite" :class="{'channel-logo--iptv': channelsStore.channel.current.type === 'IPTV'}" :chid="channelsStore.channel.current.id">
                 <img loading="lazy" :src="`${Utils.api_base_url}/channels/${channelsStore.channel.current.id}/logo`">
@@ -22,7 +28,7 @@
             class="watch-header__minimize"
             v-ftooltip.bottom="'ミニプレイヤーに縮小 (I)'"
             aria-label="ミニプレイヤーに縮小"
-            @click="minimizeToMiniPlayer"
+            @click.stop="minimizeToMiniPlayer"
         >
             <Icon icon="fluent:chevron-down-20-filled" width="21px" />
         </button>
@@ -205,6 +211,10 @@ export default defineComponent({
 
     .watch-header__back-icon {
         display: none;
+        border: none;
+        background: transparent;
+        cursor: pointer;
+        touch-action: manipulation;
         @include tablet-vertical {
             display: flex;
             position: relative !important;
@@ -360,15 +370,15 @@ export default defineComponent({
             background: rgba(255, 255, 255, 0.12);
         }
 
+        // モバイル・タブレット縦画面では左端の折りたたみボタンを使うため、右側の重複ボタンを隠す
+        @include tablet-vertical {
+            display: none;
+        }
         @include smartphone-horizontal {
-            width: 36px;
-            height: 36px;
-            margin-right: 2px;
+            display: none;
         }
         @include smartphone-vertical {
-            width: 36px;
-            height: 36px;
-            margin-right: 0px;
+            display: none;
         }
         // Document Picture-in-Picture ウインドウでは非表示
         @media all and (display-mode: picture-in-picture) {
