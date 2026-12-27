@@ -45,6 +45,8 @@ class RemoteDeviceConnection:
     # 5 秒周期の State を肥大化させないよう、アートワーク画像はハッシュ単位で別保持する。
     artwork_hash: str | None = None
     artwork_data_url: str | None = None
+    # 状態再送要求・アートワーク要求・コマンド転送が同じ WebSocket へ並行送信して競合しないよう直列化する。
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 # オンライン状態は WebSocket の生存期間だけに対応するため、DB へ保存せずプロセス内で管理する。
@@ -174,6 +176,16 @@ async def BroadcastRemoteDeviceList(user_id: int) -> None:
                         del REMOTE_DEVICE_SUBSCRIBERS[key]
 
 
+async def SendToRemoteDevice(connection: RemoteDeviceConnection, payload: dict[str, Any]) -> None:
+    """単一の受信機 WebSocket への JSON 送信を接続単位で直列化し、タイムアウト付きで送る。"""
+
+    async def _send() -> None:
+        async with connection.send_lock:
+            await connection.websocket.send_json(payload)
+
+    await asyncio.wait_for(_send(), timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS)
+
+
 async def RequestRemoteDeviceStates(user_id: int) -> None:
     """
     指定したユーザーのオンライン Komorebi へ、最新状態の再送を要求する。
@@ -197,10 +209,7 @@ async def RequestRemoteDeviceStates(user_id: int) -> None:
     disconnected_connections: list[RemoteDeviceConnection] = []
     for connection in connections:
         try:
-            await asyncio.wait_for(
-                connection.websocket.send_json({'type': 'RequestState'}),
-                timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS,
-            )
+            await SendToRemoteDevice(connection, {'type': 'RequestState'})
         except (TimeoutError, RuntimeError, WebSocketDisconnect) as ex:
             # 半切断状態の受信機をオンライン一覧へ残すと、以後の部屋参加でも同じ送信待ちが繰り返されるため削除対象にする。
             disconnected_connections.append(connection)
@@ -461,12 +470,12 @@ async def RemoteDeviceSubscriberAPI(websocket: WebSocket):
                 )
             else:
                 try:
-                    await asyncio.wait_for(
-                        connection.websocket.send_json({
+                    await SendToRemoteDevice(
+                        connection,
+                        {
                             'type': 'RequestArtwork',
                             'artwork_hash': artwork_hash,
-                        }),
-                        timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS,
+                        },
                     )
                 except (TimeoutError, RuntimeError, WebSocketDisconnect) as ex:
                     logging.warning(
@@ -529,13 +538,13 @@ async def RemoteCommandAPI(
 
     command_id = str(uuid.uuid4())
     try:
-        await asyncio.wait_for(
-            connection.websocket.send_json({
+        await SendToRemoteDevice(
+            connection,
+            {
                 'type': 'Command',
                 'command_id': command_id,
                 'command': command.model_dump(mode='json'),
-            }),
-            timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS,
+            },
         )
     except (TimeoutError, RuntimeError, WebSocketDisconnect) as ex:
         # 応答不能な受信機はオンライン扱いを継続せず、同じ接続だけを一覧から取り除く。
