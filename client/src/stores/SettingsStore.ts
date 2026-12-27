@@ -64,7 +64,10 @@ export interface ILocalClientSettings extends IClientSettings {
     }[];
     selected_remote_device_id: string | null;
     remote_control_menu_pinned: boolean;
+    // 録画再生時に CM 区間を自動でスキップする (Default: オフ) (同期無効)
     video_auto_skip_cm: boolean;
+    // ミニプレイヤー表示中に別のチャンネル・録画番組を開いたときもミニプレイヤーのまま再生する (Default: オフ) (同期無効)
+    mini_player_keep_minimized_on_switch: boolean;
     lshaped_screen_crop_enabled: boolean;
     lshaped_screen_crop_zoom_level: number;
     lshaped_screen_crop_x_position: number;
@@ -178,6 +181,8 @@ export const ILocalClientSettingsDefault: ILocalClientSettings = {
     remote_control_menu_pinned: false,
     // 録画再生時に CM 区間を自動でスキップする (Default: オフ) (同期無効)
     video_auto_skip_cm: false,
+    // ミニプレイヤー表示中に別のチャンネル・録画番組を開いたときもミニプレイヤーのまま再生する (Default: オフ) (同期無効)
+    mini_player_keep_minimized_on_switch: false,
 
     // ***** L字画面のクロップ設定 *****
 
@@ -394,6 +399,7 @@ export const SYNCABLE_SETTINGS_KEYS: (keyof IClientSettings)[] = [
     // selected_remote_device_id: 同期無効
     // remote_control_menu_pinned: 同期無効
     // video_auto_skip_cm: 同期無効
+    // mini_player_keep_minimized_on_switch: 同期無効
     'saved_twitter_hashtags',
     'mylist',
     'watched_history',

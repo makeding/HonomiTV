@@ -52,6 +52,16 @@
                     v-model="settingsStore.settings.use_pure_black_player_background">
                 </v-switch>
             </div>
+            <div class="settings__item settings__item--switch">
+                <label class="settings__item-heading" for="mini_player_keep_minimized_on_switch">ミニプレイヤー表示中に別の番組を開いたときもミニプレイヤーのまま再生する</label>
+                <label class="settings__item-label" for="mini_player_keep_minimized_on_switch">
+                    オンにすると、ミニプレイヤー表示中に一覧画面や番組表から別のチャンネル・録画番組を選んだときも、視聴画面へ展開せずミニプレイヤーのまま切り替えます。デフォルトはオフです。<br>
+                    再生中の番組と同じ番組をもう一度選んだときや、ミニプレイヤーの拡大ボタン・情報バーをクリックしたときは通常通りフル視聴画面へ展開されます。<br>
+                </label>
+                <v-switch class="settings__item-switch" color="primary" id="mini_player_keep_minimized_on_switch" hide-details
+                    v-model="settingsStore.settings.mini_player_keep_minimized_on_switch">
+                </v-switch>
+            </div>
             <v-divider class="mt-6"></v-divider>
             <div class="settings__item settings__item--switch">
                 <label class="settings__item-heading" for="tv_channel_sort_by_jikkyo_force">チャンネル一覧を実況勢いが強い順に並び替える</label>

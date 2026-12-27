@@ -8,6 +8,7 @@ import OfflineVideos from '@/services/OfflineVideos';
 import Videos from '@/services/Videos';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore, { type PlaybackTarget, type PlayerPresentation } from '@/stores/PlayerStore';
+import useSettingsStore from '@/stores/SettingsStore';
 import Utils, { dayjs } from '@/utils';
 
 
@@ -118,6 +119,7 @@ export class PlaybackSessionController {
     private recording_metadata_refresh_timer: number | null = null;
     private playback_generation = 0;
     private router: Router | null = null;
+    private is_expanding_navigation = false;
 
     /**
      * ルーターを登録する (テストや直接呼び出し用)
@@ -132,6 +134,44 @@ export class PlaybackSessionController {
      */
     public attachRouter(router: Router): void {
         this.router = router;
+
+        // ミニプレイヤー表示中に別番組リンクをクリックした際、設定がオンなら遷移せずミニプレイヤー内で切り替える
+        router.beforeEach((to, from) => {
+            if (this.is_expanding_navigation === true) {
+                return true;
+            }
+            if (!isWatchRoute(to) || isWatchRoute(from)) {
+                return true;
+            }
+            const settings_store = useSettingsStore();
+            // Komorebi テレビが選択されている間は既存のリモート再生転送 (beforeResolve) を優先する
+            if (settings_store.settings.selected_remote_device_id !== null) {
+                return true;
+            }
+            if (settings_store.settings.mini_player_keep_minimized_on_switch !== true) {
+                return true;
+            }
+            const player_store = usePlayerStore();
+            if (player_store.is_mini !== true) {
+                return true;
+            }
+
+            const { target, has_explicit_seek } = parsePlaybackTargetFromRoute(to);
+            if (target === null) {
+                return true;
+            }
+            // 現在ミニプレイヤーで再生中の同じ番組を (シーク指定なしで) もう一度選んだときは、そのまま通常視聴へ展開する
+            if (isSamePlaybackTarget(player_store.playback_target, target) && has_explicit_seek === false) {
+                return true;
+            }
+
+            void this.openTarget(target, {
+                presentation: 'mini',
+                force_seek: has_explicit_seek,
+            });
+            return false;
+        });
+
         router.afterEach((to, from, failure) => {
             if (failure) {
                 return;
@@ -310,7 +350,12 @@ export class PlaybackSessionController {
         const target_location = buildWatchRouteLocation(target);
         const resolved = this.router.resolve(target_location);
         if (this.router.currentRoute.value.fullPath !== resolved.fullPath) {
-            await this.router.push(target_location);
+            this.is_expanding_navigation = true;
+            try {
+                await this.router.push(target_location);
+            } finally {
+                this.is_expanding_navigation = false;
+            }
         }
     }
 

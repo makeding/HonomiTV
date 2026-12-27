@@ -76,28 +76,43 @@ import {
 import { IRecordedProgramDefault } from '@/services/Videos';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
+import useSettingsStore from '@/stores/SettingsStore';
 
 function createMockRouter(currentFullPath = '/tv/') {
+    const beforeEachGuards: Array<(to: any, from: any) => any> = [];
+    const afterEachHooks: Array<(to: any, from: any, failure?: any) => void> = [];
     const currentRoute = {
         value: {
             name: 'TV Home' as string | null,
             path: currentFullPath,
             fullPath: currentFullPath,
+            matched: [{}],
+            params: {} as Record<string, string>,
+            query: {} as Record<string, string>,
         },
     };
+    const beforeEach = vi.fn((guard: (to: any, from: any) => any) => {
+        beforeEachGuards.push(guard);
+    });
+    const afterEach = vi.fn((hook: (to: any, from: any, failure?: any) => void) => {
+        afterEachHooks.push(hook);
+    });
     const push = vi.fn(async (loc: any) => {
         const path = typeof loc === 'string' ? loc : loc.path;
         currentRoute.value = {
             name: path.startsWith('/tv/watch/') ? 'TV Watch' : path.startsWith('/videos/watch/') ? 'Videos Watch' : 'Browse',
             path,
             fullPath: path,
+            matched: [{}],
+            params: {},
+            query: {},
         };
     });
     const resolve = vi.fn((loc: any) => {
         const path = typeof loc === 'string' ? loc : loc.path;
         return { fullPath: path };
     });
-    return { currentRoute, push, resolve } as any;
+    return { currentRoute, push, resolve, beforeEach, afterEach, beforeEachGuards, afterEachHooks } as any;
 }
 
 describe('PlaybackSessionController', () => {
@@ -316,6 +331,56 @@ describe('PlaybackSessionController', () => {
         expect(mocks.controllerInstances).toHaveLength(2);
         expect(mocks.controllerInstances[0].dispose).toHaveBeenCalledTimes(1);
         expect(mocks.controllerInstances[1].mode).toBe('Video');
+
+        await session.stop();
+    });
+
+    it('keeps miniplayer when navigating to another program only if mini_player_keep_minimized_on_switch is enabled', async () => {
+        const session = new PlaybackSessionController();
+        const router = createMockRouter('/tv/');
+        session.attachRouter(router);
+
+        const playerStore = usePlayerStore();
+        const settingsStore = useSettingsStore();
+        const guard = router.beforeEachGuards[0];
+
+        await session.openTarget({ mode: 'Live', display_channel_id: 'gr011' }, { presentation: 'mini' });
+        const fromBrowse = { name: 'TV Home', path: '/tv/', fullPath: '/tv/', params: {}, query: {} };
+        const toOtherChannel = {
+            name: 'TV Watch',
+            path: '/tv/watch/gr021',
+            fullPath: '/tv/watch/gr021',
+            params: { display_channel_id: 'gr021' },
+            query: {},
+        };
+        const toSameChannel = {
+            name: 'TV Watch',
+            path: '/tv/watch/gr011',
+            fullPath: '/tv/watch/gr011',
+            params: { display_channel_id: 'gr011' },
+            query: {},
+        };
+
+        // Default (false): allow navigation so clicking another channel expands to full watch screen
+        expect(settingsStore.settings.mini_player_keep_minimized_on_switch).toBe(false);
+        expect(guard(toOtherChannel, fromBrowse)).toBe(true);
+
+        // Enabled (true): clicking another channel cancels route navigation and switches in-place in miniplayer
+        settingsStore.settings.mini_player_keep_minimized_on_switch = true;
+        expect(guard(toOtherChannel, fromBrowse)).toBe(false);
+        await vi.waitFor(() => {
+            expect(playerStore.playback_target).toEqual({ mode: 'Live', display_channel_id: 'gr021' });
+        });
+        expect(playerStore.is_mini).toBe(true);
+
+        // Clicking the currently playing channel (gr021) still allows navigation to expand
+        expect(guard(toOtherChannel, fromBrowse)).toBe(true);
+        // Clicking gr011 again stays in miniplayer
+        expect(guard(toSameChannel, fromBrowse)).toBe(false);
+
+        // Remote playback selected: always defer to beforeResolve remote forwarding
+        settingsStore.settings.selected_remote_device_id = 'tv-1';
+        expect(guard(toOtherChannel, fromBrowse)).toBe(true);
 
         await session.stop();
     });
