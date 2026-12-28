@@ -1,4 +1,5 @@
 
+import asyncio
 import json
 import re
 from datetime import datetime, timedelta
@@ -57,6 +58,7 @@ router = APIRouter(
 )
 
 TimeTableSubchannelGroupKey = tuple[Literal['TS', 'BSService'], int, int]
+_TIMETABLE_CHANNELS_ADAPTER: TypeAdapter[list[schemas.TimeTableChannel]] = TypeAdapter(list[schemas.TimeTableChannel])
 
 
 async def GetIPTVTimeTable(
@@ -672,25 +674,188 @@ async def TimeTableAPI(
             grouped_channels[group_key] = []
         grouped_channels[group_key].append(channel_row)
 
-    # サブチャンネル放送時間の集計を1つのクエリで取得
-    # チャンネル ID ごとに一括取得し、Python 側でサブチャンネル結合用キーへ積み直す
-    ## SQL 側で transport_stream_id ごとに GROUP BY すると、NULL TSID 同士が同じグループに入り、
-    ## Mirakurun バックエンドで BS の別トランスポンダを同一 TS と誤判定してしまう
-    subchannel_durations_query = """
-        SELECT
-            c.id,
-            c.type,
-            c.network_id,
-            p.service_id,
-            c.transport_stream_id,
-            DATE(p.start_time, '-4 hours') AS broadcast_date,
-            SUM(p.duration) AS total_duration
-        FROM programs p
-        INNER JOIN channels c ON p.channel_id = c.id
-        WHERE c.is_subchannel = 1
-        GROUP BY c.id, c.type, c.network_id, p.service_id, c.transport_stream_id, broadcast_date
+    # 番組情報を取得するためのチャンネル ID リストを構築
+    channel_ids_for_query = [c['id'] for c in channels_result]
+    subchannel_ids_for_query = [c['id'] for c in channels_result if c['is_subchannel']]
+
+    # サブチャンネル放送時間集計クエリ (対象チャンネルにサブチャンネルがある場合のみ実行)
+    async def fetch_subchannel_durations() -> list[dict[str, Any]]:
+        if not subchannel_ids_for_query:
+            return []
+        subchannel_placeholders = ','.join(['?' for _ in subchannel_ids_for_query])
+        subchannel_durations_query = f"""
+            SELECT
+                c.id,
+                c.type,
+                c.network_id,
+                p.service_id,
+                c.transport_stream_id,
+                DATE(p.start_time, '-4 hours') AS broadcast_date,
+                SUM(p.duration) AS total_duration
+            FROM programs p
+            INNER JOIN channels c ON p.channel_id = c.id
+            WHERE c.is_subchannel = 1 AND c.id IN ({subchannel_placeholders})
+            GROUP BY c.id, c.type, c.network_id, p.service_id, c.transport_stream_id, broadcast_date
+        """
+        return await connection.execute_query_dict(subchannel_durations_query, subchannel_ids_for_query)
+
+    # 番組情報取得クエリ
+    programs_placeholders = ','.join(['?' for _ in channel_ids_for_query])
+    programs_query = f"""
+        SELECT *
+        FROM programs
+        WHERE
+            channel_id IN ({programs_placeholders})
+            AND (
+                -- 指定期間内に開始する番組
+                (start_time >= ? AND start_time < ?)
+                OR
+                -- 指定期間内に終了する番組 (開始は期間前でも可)
+                (end_time > ? AND end_time <= ?)
+                OR
+                -- 期間をまたぐ番組 (開始は期間前、終了は期間後)
+                (start_time < ? AND end_time > ?)
+            )
+        ORDER BY channel_id, start_time
     """
-    subchannel_durations_result = await connection.execute_query_dict(subchannel_durations_query)
+    programs_params: list[Any] = [
+        *channel_ids_for_query,
+        start_time, end_time,  # 期間内に開始
+        start_time, end_time,  # 期間内に終了
+        start_time, end_time,  # 期間をまたぐ
+    ]
+
+    # 録画バックエンドの予約一覧取得 (DB クエリ・Gガイド取得と並行実行する)
+    async def fetch_reservations() -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+        reservations_by_program_id: dict[str, dict[str, Any]] = {}
+        reservations_by_channel_time: dict[str, list[dict[str, Any]]] = {}
+        if Config().general.backend == 'EDCB':
+            try:
+                edcb = CtrlCmdUtil()
+                reserve_data_list: list[ReserveDataRequired] | None = await edcb.sendEnumReserve()
+                if reserve_data_list is not None:
+                    # (ONID, TSID, SID) からチャンネル ID への逆引き辞書
+                    ## 予約の EID が DB 上の番組情報と不一致でも、同一チャンネルかつ同一時間帯なら予約情報を表示できるようにする
+                    channel_id_by_service_triplet: dict[tuple[int, int, int], str] = {}
+                    for channel_row in channels_result:
+                        if channel_row['transport_stream_id'] is None:
+                            continue
+                        channel_id_by_service_triplet[(
+                            channel_row['network_id'],
+                            channel_row['transport_stream_id'],
+                            channel_row['service_id'],
+                        )] = channel_row['id']
+
+                    # 録画中判定を行う時間範囲 (現在時刻の2時間前〜2時間後)
+                    # 表示対象期間が現在時刻付近とかぶっていない場合は sendGetRecFilePath を発行しない
+                    recording_check_start = now - timedelta(hours=2)
+                    recording_check_end = now + timedelta(hours=2)
+                    should_check_recording = start_time <= recording_check_end and end_time >= recording_check_start
+
+                    # 録画中チェックが必要な予約 ID を集めて並行実行する
+                    recording_check_ids: list[int] = []
+                    parsed_reserves: list[tuple[ReserveDataRequired, datetime, datetime, int]] = []
+                    for reserve_data in reserve_data_list:
+                        reserve_start_time = NormalizeToJSTDatetime(reserve_data['start_time'])
+                        reserve_end_time = reserve_start_time + timedelta(seconds=reserve_data['duration_second'])
+                        rec_mode = reserve_data.get('rec_setting', {}).get('rec_mode', 1)
+                        parsed_reserves.append((reserve_data, reserve_start_time, reserve_end_time, rec_mode))
+                        if (
+                            should_check_recording
+                            and rec_mode < 5
+                            and reserve_start_time <= recording_check_end
+                            and reserve_end_time >= recording_check_start
+                        ):
+                            recording_check_ids.append(reserve_data['reserve_id'])
+
+                    recording_reserve_ids: set[int] = set()
+                    if recording_check_ids:
+                        rec_file_results = await asyncio.gather(
+                            *(edcb.sendGetRecFilePath(reserve_id) for reserve_id in recording_check_ids),
+                            return_exceptions=True,
+                        )
+                        for reserve_id, rec_file_path in zip(recording_check_ids, rec_file_results, strict=True):
+                            if type(rec_file_path) is str:
+                                recording_reserve_ids.add(reserve_id)
+
+                    for reserve_data, reserve_start_time, reserve_end_time, rec_mode in parsed_reserves:
+                        program_id = f'NID{reserve_data["onid"]}-SID{reserve_data["sid"]:03d}-EID{reserve_data["eid"]}'
+                        reservation_status: Literal['Reserved', 'Recording', 'Disabled']
+                        if rec_mode >= 5:  # 5以上は無効
+                            reservation_status = 'Disabled'
+                        elif reserve_data['reserve_id'] in recording_reserve_ids:
+                            reservation_status = 'Recording'
+                        else:
+                            reservation_status = 'Reserved'
+
+                        recording_availability: Literal['Full', 'Partial', 'Unavailable'] = 'Full'
+                        if reserve_data['overlap_mode'] == 1:
+                            recording_availability = 'Partial'
+                        elif reserve_data['overlap_mode'] == 2:
+                            recording_availability = 'Unavailable'
+
+                        reservations_by_program_id[program_id] = {
+                            'id': reserve_data['reserve_id'],
+                            'status': reservation_status,
+                            'recording_availability': recording_availability,
+                        }
+                        channel_id = channel_id_by_service_triplet.get((
+                            reserve_data['onid'],
+                            reserve_data['tsid'],
+                            reserve_data['sid'],
+                        ))
+                        if channel_id is not None:
+                            reservations_by_channel_time.setdefault(channel_id, []).append({
+                                'start_time': reserve_start_time,
+                                'end_time': reserve_end_time,
+                                'reservation': reservations_by_program_id[program_id],
+                            })
+            except Exception as ex:
+                # 予約情報の取得に失敗しても番組表自体は返す
+                logging.warning('[ProgramsRouter][TimeTableAPI] Failed to get reservations:', exc_info=ex)
+
+        elif Config().general.backend == 'EPGStation':
+            # EPGStation の予約も既存の番組表の予約アイコン・詳細ドロワーへ反映する。
+            ## 予約情報の取得に失敗しても番組表自体は返す (EDCB 分岐と同じ扱い)
+            try:
+                epgstation_reservations = await EPGStationRecording.getReservations()
+                for reservation in epgstation_reservations.reservations:
+                    epgstation_status: Literal['Reserved', 'Recording', 'Disabled'] = 'Reserved'
+                    if reservation.is_recording_in_progress:
+                        epgstation_status = 'Recording'
+                    elif reservation.record_settings.is_enabled is False:
+                        epgstation_status = 'Disabled'
+                    reservation_data = schemas.TimeTableProgramReservation(
+                        id = reservation.id,
+                        status = epgstation_status,
+                        recording_availability = reservation.recording_availability,
+                    ).model_dump()
+                    # EPGStation 由来の番組 ID は DB の番組 ID と一致しないため、時間帯による紐付けの fallback にも登録する。
+                    reservations_by_program_id[reservation.program.id] = reservation_data
+                    channel_reservations = reservations_by_channel_time.setdefault(reservation.program.channel_id, [])
+                    channel_reservations.append({
+                        'start_time': reservation.program.start_time,
+                        'end_time': reservation.program.end_time,
+                        'reservation': reservation_data,
+                    })
+            except Exception as ex:
+                # 予約情報の取得に失敗しても番組表自体は返す
+                logging.warning('[ProgramsRouter][TimeTableAPI] Failed to get EPGStation reservations:', exc_info=ex)
+
+        return reservations_by_program_id, reservations_by_channel_time
+
+    # DB クエリ・予約取得・Gガイド画像取得を並行実行してレイテンシを短縮する
+    (
+        subchannel_durations_result,
+        programs_result,
+        (reservations_by_program_id, reservations_by_channel_time),
+        gguide_images,
+    ) = await asyncio.gather(
+        fetch_subchannel_durations(),
+        connection.execute_query_dict(programs_query, programs_params),
+        fetch_reservations(),
+        GetGGuideImages(),
+    )
 
     # サブチャンネル放送時間を結合用キー -> サービス ID -> 日付 -> 放送時間 の形式に整理
     subchannel_durations_by_group: dict[TimeTableSubchannelGroupKey, dict[int, dict[str, float]]] = {}
@@ -721,142 +886,6 @@ async def TimeTableAPI(
                     independent_subchannels.add(service_id)
                     break
         independent_subchannels_by_group[group_key] = independent_subchannels
-
-    # 番組情報を取得するためのチャンネル ID リストを構築
-    channel_ids_for_query = [c['id'] for c in channels_result]
-
-    # 番組情報を取得
-    programs_placeholders = ','.join(['?' for _ in channel_ids_for_query])
-    programs_query = f"""
-        SELECT *
-        FROM programs
-        WHERE
-            channel_id IN ({programs_placeholders})
-            AND (
-                -- 指定期間内に開始する番組
-                (start_time >= ? AND start_time < ?)
-                OR
-                -- 指定期間内に終了する番組 (開始は期間前でも可)
-                (end_time > ? AND end_time <= ?)
-                OR
-                -- 期間をまたぐ番組 (開始は期間前、終了は期間後)
-                (start_time < ? AND end_time > ?)
-            )
-        ORDER BY channel_id, start_time
-    """
-
-    programs_params: list[Any] = [
-        *channel_ids_for_query,
-        start_time, end_time,  # 期間内に開始
-        start_time, end_time,  # 期間内に終了
-        start_time, end_time,  # 期間をまたぐ
-    ]
-
-    programs_result = await connection.execute_query_dict(programs_query, programs_params)
-
-    # EDCB バックエンドの場合は予約情報を取得
-    reservations_by_program_id: dict[str, dict[str, Any]] = {}
-    reservations_by_channel_time: dict[str, list[dict[str, Any]]] = {}
-    if Config().general.backend == 'EDCB':
-        try:
-            edcb = CtrlCmdUtil()
-            reserve_data_list: list[ReserveDataRequired] | None = await edcb.sendEnumReserve()
-            if reserve_data_list is not None:
-                # (ONID, TSID, SID) からチャンネル ID への逆引き辞書
-                ## 予約の EID が DB 上の番組情報と不一致でも、同一チャンネルかつ同一時間帯なら予約情報を表示できるようにする
-                channel_id_by_service_triplet: dict[tuple[int, int, int], str] = {}
-                for channel_row in channels_result:
-                    if channel_row['transport_stream_id'] is None:
-                        continue
-                    channel_id_by_service_triplet[(
-                        channel_row['network_id'],
-                        channel_row['transport_stream_id'],
-                        channel_row['service_id'],
-                    )] = channel_row['id']
-
-                # 録画中判定を行う時間範囲 (現在時刻の2時間前〜2時間後)
-                # 番組延長や繰り上げを考慮して余裕を持たせる
-                recording_check_start = now - timedelta(hours=2)
-                recording_check_end = now + timedelta(hours=2)
-
-                for reserve_data in reserve_data_list:
-                    reserve_start_time = NormalizeToJSTDatetime(reserve_data['start_time'])
-                    reserve_end_time = reserve_start_time + timedelta(seconds=reserve_data['duration_second'])
-
-                    # 番組 ID を構築
-                    program_id = f'NID{reserve_data["onid"]}-SID{reserve_data["sid"]:03d}-EID{reserve_data["eid"]}'
-
-                    # 予約状態を判定
-                    reservation_status: Literal['Reserved', 'Recording', 'Disabled']
-                    rec_mode = reserve_data.get('rec_setting', {}).get('rec_mode', 1)
-                    if rec_mode >= 5:  # 5以上は無効
-                        reservation_status = 'Disabled'
-                    else:
-                        # 現在時刻付近の番組のみ録画中かどうかを判定 (N+1 問題の回避)
-                        # 明らかに録画中でない番組に対して EDCB にクエリを発行しても無駄なので、
-                        # 録画中判定の時間範囲内 (現在時刻の前後2時間) にある番組のみチェックする
-                        if reserve_start_time <= recording_check_end and reserve_end_time >= recording_check_start:
-                            is_recording = type(await edcb.sendGetRecFilePath(reserve_data['reserve_id'])) is str
-                            reservation_status = 'Recording' if is_recording else 'Reserved'
-                        else:
-                            reservation_status = 'Reserved'
-
-                    # 録画可能状態
-                    recording_availability: Literal['Full', 'Partial', 'Unavailable'] = 'Full'
-                    if reserve_data['overlap_mode'] == 1:
-                        recording_availability = 'Partial'
-                    elif reserve_data['overlap_mode'] == 2:
-                        recording_availability = 'Unavailable'
-
-                    reservations_by_program_id[program_id] = {
-                        'id': reserve_data['reserve_id'],
-                        'status': reservation_status,
-                        'recording_availability': recording_availability,
-                    }
-                    channel_id = channel_id_by_service_triplet.get((
-                        reserve_data['onid'],
-                        reserve_data['tsid'],
-                        reserve_data['sid'],
-                    ))
-                    if channel_id is not None:
-                        if channel_id not in reservations_by_channel_time:
-                            reservations_by_channel_time[channel_id] = []
-                        reservations_by_channel_time[channel_id].append({
-                            'start_time': reserve_start_time,
-                            'end_time': reserve_end_time,
-                            'reservation': reservations_by_program_id[program_id],
-                        })
-        except Exception as ex:
-            # 予約情報の取得に失敗しても番組表自体は返す
-            logging.warning('[ProgramsRouter][TimeTableAPI] Failed to get reservations:', exc_info=ex)
-
-    elif Config().general.backend == 'EPGStation':
-        # EPGStation の予約も既存の番組表の予約アイコン・詳細ドロワーへ反映する。
-        ## 予約情報の取得に失敗しても番組表自体は返す (EDCB 分岐と同じ扱い)
-        try:
-            epgstation_reservations = await EPGStationRecording.getReservations()
-            for reservation in epgstation_reservations.reservations:
-                epgstation_status: Literal['Reserved', 'Recording', 'Disabled'] = 'Reserved'
-                if reservation.is_recording_in_progress:
-                    epgstation_status = 'Recording'
-                elif reservation.record_settings.is_enabled is False:
-                    epgstation_status = 'Disabled'
-                reservation_data = schemas.TimeTableProgramReservation(
-                    id = reservation.id,
-                    status = epgstation_status,
-                    recording_availability = reservation.recording_availability,
-                ).model_dump()
-                # EPGStation 由来の番組 ID は DB の番組 ID と一致しないため、時間帯による紐付けの fallback にも登録する。
-                reservations_by_program_id[reservation.program.id] = reservation_data
-                channel_reservations = reservations_by_channel_time.setdefault(reservation.program.channel_id, [])
-                channel_reservations.append({
-                    'start_time': reservation.program.start_time,
-                    'end_time': reservation.program.end_time,
-                    'reservation': reservation_data,
-                })
-        except Exception as ex:
-            # 予約情報の取得に失敗しても番組表自体は返す
-            logging.warning('[ProgramsRouter][TimeTableAPI] Failed to get EPGStation reservations:', exc_info=ex)
 
     # チャンネルごとに番組をグループ化
     programs_by_channel: dict[str, list[dict[str, Any]]] = {c['id']: [] for c in channels_result}
@@ -950,12 +979,9 @@ async def TimeTableAPI(
             'subchannels': subchannels,
         })
 
-    # Pydantic v2 は Rust バックエンドにより高速化されているため、モデルを直接返す
-    # result_channels のみを TypeAdapter で一括バリデートし、date_range は直接構築する
-    channels_adapter = TypeAdapter(list[schemas.TimeTableChannel])
-    validated_channels = channels_adapter.validate_python(result_channels)
+    # モジュールスコープでコンパイル済みの TypeAdapter を使って result_channels を一括バリデートする
+    validated_channels = _TIMETABLE_CHANNELS_ADAPTER.validate_python(result_channels)
     # データベースに画像情報を複製せず、現在の放送回への確定した関連付けだけを補う。
-    gguide_images = await GetGGuideImages()
     for entry in validated_channels:
         groups = [entry.programs, *(subchannel.programs for subchannel in entry.subchannels or [])]
         for programs in groups:

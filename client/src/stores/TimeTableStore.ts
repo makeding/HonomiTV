@@ -310,6 +310,9 @@ const useTimeTableStore = defineStore('timetable', () => {
     }
 
 
+    // 古い非同期取得結果が新しい日付・チャンネル種別の結果を上書きしないように世代番号で管理する
+    let fetch_generation = 0;
+
     /**
      * 番組表データを API から取得する
      * @param start_time 開始日時 (省略時は selected_date、36時間表示時は16:00)
@@ -346,6 +349,8 @@ const useTimeTableStore = defineStore('timetable', () => {
         // ChannelTypePretty から API 用の ChannelType に変換
         const api_channel_type = CHANNEL_TYPE_PRETTY_TO_API.get(actual_channel_type);
 
+        const current_generation = ++fetch_generation;
+
         // API リクエストを実行 (Programs サービスを使用)
         const response = await Programs.fetchTimeTable(
             actual_start_time,
@@ -355,6 +360,11 @@ const useTimeTableStore = defineStore('timetable', () => {
             // ピン留めの場合は pinned_channel_ids を指定
             actual_pinned_channel_ids,
         );
+
+        // 別の切替リクエストが後から開始されていたら、古い応答は破棄する
+        if (current_generation !== fetch_generation) {
+            return false;
+        }
 
         if (response === null) {
             return false;

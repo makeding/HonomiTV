@@ -30,6 +30,14 @@
             </template>
             <p v-else-if="playerStore.is_loading" role="status">データ放送を読み込んでいます…</p>
         </div>
+        <div v-if="playback_mode === 'Video' && playerStore.video_load_error !== null"
+            class="watch-player__video-error" role="alert">
+            <p class="watch-player__video-error-message">{{playerStore.video_load_error}}</p>
+            <div class="watch-player__video-error-actions">
+                <v-btn variant="flat" color="primary" @click="retryVideoLoad">再試行</v-btn>
+                <v-btn variant="tonal" @click="leaveVideoError">一覧へ戻る</v-btn>
+            </div>
+        </div>
         <div class="watch-player__dplayer-setting-cover"
             :class="{'watch-player__dplayer-setting-cover--display': playerStore.is_player_setting_panel_open}"
             @click="handleSettingCoverClick"></div>
@@ -59,7 +67,9 @@
 <script setup lang="ts">
 
 import { PropType } from 'vue';
+import { useRouter } from 'vue-router';
 
+import playbackSession from '@/services/player/PlaybackSessionController';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
@@ -77,6 +87,16 @@ defineProps({
 const channelsStore = useChannelsStore();
 const playerStore = usePlayerStore();
 const settingsStore = useSettingsStore();
+const router = useRouter();
+
+const retryVideoLoad = () => {
+    void playbackSession.retryCurrentTarget();
+};
+
+const leaveVideoError = async () => {
+    await playbackSession.stop();
+    await router.push('/videos/');
+};
 
 const togglePanel = () => {
     // データ放送中は通常のパネル設定を変更せず、今回のアプリケーション表示中だけ開閉状態を切り替える
@@ -98,6 +118,34 @@ const handleSettingCoverClick = () => {
 
 </script>
 <style lang="scss">
+
+.watch-player__video-error {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 24px;
+    text-align: center;
+    background: rgba(18, 16, 20, 0.9);
+    color: rgb(var(--v-theme-text));
+
+    &-message {
+        max-width: 460px;
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.6;
+    }
+
+    &-actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+}
 
 .watch-player--standalone-data {
     // 音声・動画のないサービスには再生・画質・PiP 操作を表示しない。再起動・全画面・音量は維持する。
@@ -126,7 +174,35 @@ const handleSettingCoverClick = () => {
 }
 
 // DPlayer のデフォルトスタイルを上書き
-.watch-player--net, .watch-player--standalone-data {
+.watch-player--net, .watch-player__video-error {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    padding: 24px;
+    text-align: center;
+    background: rgba(18, 16, 20, 0.9);
+    color: rgb(var(--v-theme-text));
+
+    &-message {
+        max-width: 460px;
+        margin: 0;
+        font-size: 14px;
+        line-height: 1.6;
+    }
+
+    &-actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+}
+
+.watch-player--standalone-data {
     // 実況非対応のネット視聴には、操作しても効果のないコメント設定を表示しない。
     .dplayer-setting-showdan,
     .dplayer-setting-danunlimit,

@@ -2,51 +2,80 @@
     <main class="pair-page">
         <section class="pair-content" aria-labelledby="pair-title">
             <img class="pair-logo" src="/assets/images/logo.svg" alt="HonomiTV">
-            <h1 id="pair-title">HonoRebi を連携</h1>
-            <div class="pair-profile" aria-live="polite" :aria-busy="checkingAccount">
-                <template v-if="checkingAccount">
-                    <img class="pair-profile__icon" src="/assets/images/account-icon-default.png" alt="">
-                    <span>アカウントを読み込んでいます…</span>
-                </template>
-                <template v-else-if="userStore.user !== null">
-                    <img class="pair-profile__icon" :src="userStore.user_icon_url || '/assets/images/account-icon-default.png'" alt="">
-                    <div class="pair-profile__info">
-                        <strong>{{userStore.user.name}}</strong>
-                        <span>User ID: {{userStore.user.id}}</span>
-                    </div>
-                    <v-btn class="pair-signout" variant="text" :disabled="loading" @click="signOut">ログアウト</v-btn>
-                </template>
-                <template v-else-if="accountError">
-                    <div class="pair-profile__info">
-                        <span>{{accountError}}</span>
-                        <v-btn variant="text" @click="loadAccount">再試行</v-btn>
-                    </div>
-                </template>
-                <template v-else>
-                    <img class="pair-profile__icon" src="/assets/images/account-icon-default.png" alt="">
-                    <div class="pair-profile__info">
-                        <strong>ログインしていません</strong>
-                        <span>HonomiTV アカウントでログインしてください。</span>
-                    </div>
-                </template>
-            </div>
-            <form class="pair-form" @submit.prevent="approve">
-                <p v-if="success">連携しました。テレビに戻ってください。</p>
-                <p v-else>このテレビを連携するコードを確認してください。</p>
-                <v-text-field v-model="formattedCode" class="pair-code-input" label="ペアリングコード"
-                    placeholder="ABCD EFGH" autocomplete="one-time-code" autocapitalize="characters"
-                    color="primary" variant="outlined" :disabled="checkingAccount || loading || success"
-                    :spellcheck="false" />
-                <div class="pair-feedback" aria-live="polite">
-                    <v-alert v-if="message" type="error">{{message}}</v-alert>
+            <div v-if="success" class="pair-complete" role="status" aria-live="polite">
+                <div class="pair-complete__icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="56" height="56" fill="currentColor">
+                        <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4.28 7.28-5.15 5.15a.75.75 0 0 1-1.06 0l-2.35-2.35a.75.75 0 1 1 1.06-1.06l1.82 1.82 4.62-4.62a.75.75 0 1 1 1.06 1.06Z" />
+                    </svg>
                 </div>
-                <v-btn v-if="!checkingAccount && !userStore.is_logged_in && !accountError" class="pair-submit"
-                    color="secondary" variant="flat" height="52" :to="loginPath">ログイン</v-btn>
-                <v-btn v-else class="pair-submit" color="secondary" variant="flat" height="52" type="submit"
-                    :loading="loading" :disabled="checkingAccount || !userStore.is_logged_in || code.length !== 8 || success">
-                    {{success ? '連携しました' : 'このテレビを許可'}}
-                </v-btn>
-            </form>
+                <h1 id="pair-title">連携が完了しました</h1>
+                <p class="pair-complete__message">
+                    <strong>{{userStore.user?.name}}</strong> としてテレビを連携しました。<br>
+                    テレビの画面に戻ってください。このページは閉じて問題ありません。
+                </p>
+                <p v-if="closeBlocked" class="pair-complete__hint">
+                    ブラウザの制限により自動で閉じられませんでした。そのままこのタブを閉じてください。
+                </p>
+                <div class="pair-complete__actions">
+                    <v-btn class="pair-close-btn" color="secondary" variant="flat" height="52" @click="closePage">
+                        このページを閉じる
+                    </v-btn>
+                    <div class="pair-complete__sub-actions">
+                        <v-btn class="pair-home-btn" variant="tonal" to="/tv/">
+                            HonomiTV を開く
+                        </v-btn>
+                        <v-btn class="pair-another-btn" variant="text" @click="pairAnother">
+                            別のテレビを連携
+                        </v-btn>
+                    </div>
+                </div>
+            </div>
+            <div v-else class="pair-body">
+                <h1 id="pair-title">HonoRebi を連携</h1>
+                <div class="pair-profile" aria-live="polite" :aria-busy="checkingAccount">
+                    <template v-if="checkingAccount">
+                        <img class="pair-profile__icon" src="/assets/images/account-icon-default.png" alt="">
+                        <span>アカウントを読み込んでいます…</span>
+                    </template>
+                    <template v-else-if="userStore.user !== null">
+                        <img class="pair-profile__icon" :src="userStore.user_icon_url || '/assets/images/account-icon-default.png'" alt="">
+                        <div class="pair-profile__info">
+                            <strong>{{userStore.user.name}}</strong>
+                            <span>User ID: {{userStore.user.id}}</span>
+                        </div>
+                        <v-btn class="pair-signout" variant="text" :disabled="loading" @click="signOut">アカウント切替</v-btn>
+                    </template>
+                    <template v-else-if="accountError">
+                        <div class="pair-profile__info">
+                            <span>{{accountError}}</span>
+                            <v-btn variant="text" @click="loadAccount">再試行</v-btn>
+                        </div>
+                    </template>
+                    <template v-else>
+                        <img class="pair-profile__icon" src="/assets/images/account-icon-default.png" alt="">
+                        <div class="pair-profile__info">
+                            <strong>ログインしていません</strong>
+                            <span>HonomiTV アカウントでログインしてください。</span>
+                        </div>
+                    </template>
+                </div>
+                <form class="pair-form" @submit.prevent="approve">
+                    <p>このテレビを連携するコードを確認してください。</p>
+                    <v-text-field v-model="formattedCode" class="pair-code-input" label="ペアリングコード"
+                        placeholder="ABCD EFGH" autocomplete="one-time-code" autocapitalize="characters"
+                        color="primary" variant="outlined" :disabled="checkingAccount || loading"
+                        :spellcheck="false" />
+                    <div class="pair-feedback" aria-live="polite">
+                        <v-alert v-if="message" type="error">{{message}}</v-alert>
+                    </div>
+                    <v-btn v-if="!checkingAccount && !userStore.is_logged_in && !accountError" class="pair-submit"
+                        color="secondary" variant="flat" height="52" :to="loginPath">ログイン</v-btn>
+                    <v-btn v-else class="pair-submit" color="secondary" variant="flat" height="52" type="submit"
+                        :loading="loading" :disabled="checkingAccount || !userStore.is_logged_in || code.length !== 8">
+                        このテレビを許可
+                    </v-btn>
+                </form>
+            </div>
         </section>
     </main>
 </template>
@@ -77,6 +106,7 @@ const accountError = ref('');
 const loading = ref(false);
 const message = ref('');
 const success = ref(false);
+const closeBlocked = ref(false);
 
 onMounted(loadAccount);
 
@@ -101,6 +131,7 @@ function signOut() {
     // 設定画面と同じストア処理を使い、コードとログイン後の戻り先は保持する。
     userStore.logout();
     success.value = false;
+    closeBlocked.value = false;
     message.value = '';
 }
 
@@ -108,6 +139,7 @@ async function approve() {
     if (checkingAccount.value || !userStore.is_logged_in || code.value.length !== 8 || loading.value || success.value) return;
     loading.value = true;
     message.value = '';
+    closeBlocked.value = false;
     try {
         success.value = await DeviceAuth.approve(code.value);
         if (!success.value) {
@@ -118,6 +150,19 @@ async function approve() {
     } finally {
         loading.value = false;
     }
+}
+
+function closePage() {
+    window.close();
+    // ユーザーが開いたタブではブラウザが window.close() を無視するため、タブを閉じる案内を表示する。
+    closeBlocked.value = true;
+}
+
+function pairAnother() {
+    success.value = false;
+    closeBlocked.value = false;
+    code.value = '';
+    message.value = '';
 }
 </script>
 
@@ -133,6 +178,49 @@ async function approve() {
 .pair-content { width: 100%; max-width: 480px; }
 .pair-logo { display: block; width: 200px; max-width: 60%; height: auto; margin: 0 auto 32px; }
 h1 { font-size: 1.65rem; font-weight: 700; text-align: center; margin-bottom: 28px; }
+.pair-complete {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 28px 24px;
+    border-radius: 16px;
+    background: rgb(var(--v-theme-background-lighten-1), 0.72);
+    border: 1px solid rgb(var(--v-theme-on-background), 0.14);
+}
+.pair-complete__icon {
+    color: rgb(var(--v-theme-success), 1);
+    margin-bottom: 16px;
+    line-height: 0;
+}
+.pair-complete h1 {
+    margin-bottom: 14px;
+}
+.pair-complete__message {
+    margin: 0 0 16px;
+    line-height: 1.75;
+    color: rgb(var(--v-theme-on-background), 0.88);
+}
+.pair-complete__hint {
+    margin: 0 0 18px;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    color: rgb(var(--v-theme-on-background), 0.7);
+}
+.pair-complete__actions {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 8px;
+}
+.pair-close-btn { width: 100%; }
+.pair-complete__sub-actions {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
 .pair-profile {
     display: flex;
     align-items: center;

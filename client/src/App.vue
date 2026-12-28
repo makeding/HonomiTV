@@ -191,6 +191,23 @@ body header + main {
         padding-bottom: calc(env(safe-area-inset-bottom) + 56px) !important;
     }
 }
+:root {
+    --mobile-floating-player-clearance: 0px;
+}
+@include smartphone-vertical {
+    html:has(.cast-mini-player) {
+        // bottom 余白 10px + Cast ミニカード高さ (~96px) + 間隔 12px
+        --mobile-floating-player-clearance: 118px;
+    }
+    html:has(.watch-container--mini):not(:has(.watch-shell-container--hidden-for-pip)) {
+        // bottom 余白 10px + 16:9 映像 + MiniPlayerInfoBar (Live: ~60px) + 間隔 12px
+        --mobile-floating-player-clearance: calc(10px + min(100vw - 20px, 420px) * 9 / 16 + 60px + 12px);
+    }
+    html:has(.watch-container--mini.watch-container--video):not(:has(.watch-shell-container--hidden-for-pip)) {
+        // Video モードではサブタイトル行があるため MiniPlayerInfoBar がやや高い (~76px)
+        --mobile-floating-player-clearance: calc(10px + min(100vw - 20px, 420px) * 9 / 16 + 76px + 12px);
+    }
+}
 html:has(.watch-container--mini):not(:has(.watch-shell-container--hidden-for-pip)) body header + main {
     @include smartphone-vertical {
         // スマホ縦画面のフローティング 16:9 ミニプレイヤーカード分の余白を追加して、一覧最下部が隠れないようにする

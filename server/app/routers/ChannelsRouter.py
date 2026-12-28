@@ -184,15 +184,25 @@ async def ChannelsAPI(
         ))
 
     # Jellyfin への接続失敗はネットワークテレビの領域にだけ明示し、ローカル放送局を返し続ける
+    # 放送波 DB クエリと IPTV 取得が両方必要な場合は並行実行して応答時間を短縮する
+    iptv_task = asyncio.create_task(GetIPTVChannels()) if include_iptv is True else None
     if include_broadcast is True:
         local_results = await asyncio.gather(*tasks)
         channels = cast(list[Channel], local_results[0])
         pf_programs = cast(list[dict[str, Any]], local_results[1])
         paid_channel_ids = {row['channel_id'] for row in local_results[2]}
-    if include_iptv is True:
-        iptv_channels, iptv_error = await GetIPTVChannels()
+    if iptv_task is not None:
+        iptv_channels, iptv_error = await iptv_task
     else:
         iptv_channels, iptv_error = ([], None)
+
+    # O(N*M) の線形走査を避けるため、現在・次の番組を (network_id, service_id) で事前にインデックス化する
+    pf_programs_by_service: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for pf_program_row in pf_programs:
+        pf_programs_by_service.setdefault(
+            (pf_program_row['network_id'], pf_program_row['service_id']),
+            [],
+        ).append(pf_program_row)
 
     # レスポンスの雛形
     result: dict[str, Any] = {
@@ -242,10 +252,10 @@ async def ChannelsAPI(
         }
 
         # チャンネルに紐づく現在と次の番組情報を取得
-        pf_program: list[dict[str, Any]] = list(filter(lambda pf_program:
-            pf_program['network_id'] == channel_dict['network_id'] and
-            pf_program['service_id'] == channel_dict['service_id'],
-        pf_programs))
+        pf_program: list[dict[str, Any]] = pf_programs_by_service.get(
+            (channel_dict['network_id'], channel_dict['service_id']),
+            [],
+        )
 
         # 番組情報が1つ以上取得できていれば
         if len(pf_program) >= 1:

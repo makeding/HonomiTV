@@ -160,9 +160,46 @@ class PlayerController {
     // Screen Wake Lock API がサポートされていない場合やリクエストに失敗した場合は null になる
     private screen_wake_lock: WakeLockSentinel | null = null;
 
-    // RomSound の AudioContext と AudioBuffer のリスト
-    private readonly romsounds_context: AudioContext = new AudioContext();
-    private readonly romsounds_buffers: AudioBuffer[] = [];
+    // 共有の RomSound AudioContext と AudioBuffer (初回再生時のみ遅延生成して AudioContext リークと起動時の 14 連続 WAV 取得を防ぐ)
+    private static shared_romsounds_context: AudioContext | null = null;
+    private static shared_romsounds_buffers: AudioBuffer[] = [];
+    private static shared_romsounds_load_promise: Promise<void> | null = null;
+
+    private static async ensureRomSoundsLoaded(): Promise<{ context: AudioContext; buffers: AudioBuffer[] } | null> {
+        if (typeof AudioContext === 'undefined') {
+            return null;
+        }
+        if (PlayerController.shared_romsounds_context === null) {
+            PlayerController.shared_romsounds_context = new AudioContext();
+        }
+        const context = PlayerController.shared_romsounds_context;
+        if (PlayerController.shared_romsounds_load_promise === null) {
+            PlayerController.shared_romsounds_load_promise = (async () => {
+                const decoded = await Promise.all(
+                    Array.from({ length: 14 }, async (_, offset) => {
+                        const romsound_url = `/assets/romsounds/${(offset + 1).toString().padStart(2, '0')}.wav`;
+                        const romsound_response = await APIClient.get<ArrayBuffer>(romsound_url, {
+                            baseURL: '',
+                            responseType: 'arraybuffer',
+                        });
+                        if (romsound_response.type !== 'success') {
+                            return null;
+                        }
+                        try {
+                            return await context.decodeAudioData(romsound_response.data);
+                        } catch {
+                            return null;
+                        }
+                    }),
+                );
+                PlayerController.shared_romsounds_buffers = decoded.filter((buffer): buffer is AudioBuffer => buffer !== null);
+            })().catch(() => {
+                PlayerController.shared_romsounds_load_promise = null;
+            });
+        }
+        await PlayerController.shared_romsounds_load_promise;
+        return { context, buffers: PlayerController.shared_romsounds_buffers };
+    }
 
     // L字画面のクロップ設定で使うウォッチャーを保持する配列
     private lshaped_screen_crop_watchers: (() => void)[] = [];
@@ -228,22 +265,6 @@ class PlayerController {
                 this.quality_profile_type = 'Wi-Fi';
             }
         }
-
-        // 01 ~ 14 まですべての RomSound を読み込む
-        (async () => {
-            for (let index = 1; index <= 14; index++) {
-                // ArrayBuffer をデコードして AudioBuffer にし、すぐ呼び出せるように貯めておく
-                // ref: https://ics.media/entry/200427/
-                const romsound_url = `/assets/romsounds/${index.toString().padStart(2, '0')}.wav`;
-                const romsound_response = await APIClient.get<ArrayBuffer>(romsound_url, {
-                    baseURL: '',  // BaseURL を明示的にクライアントのルートに設定
-                    responseType: 'arraybuffer',
-                });
-                if (romsound_response.type === 'success') {
-                    this.romsounds_buffers.push(await this.romsounds_context.decodeAudioData(romsound_response.data));
-                }
-            }
-        })();
     }
 
 
@@ -384,6 +405,33 @@ class PlayerController {
             player_store.is_background_display = true;
             player_store.is_loading = true;
             player_store.is_video_buffering = true;
+        }
+
+        // 録画再生時は埋め込み字幕がない番組向けの同名 WebVTT 有無確認を、他初期化と並行して先行開始しておく
+        let webvtt_subtitle_probe_promise: Promise<string | undefined> | null = null;
+        if (this.playback_mode === 'Video' && player_store.is_offline_playback === false) {
+            const subtitle_path = `/videos/${player_store.recorded_program.id}/subtitles/webvtt`;
+            const abort_controller = new AbortController();
+            this.subtitle_discovery_abort_controller = abort_controller;
+            webvtt_subtitle_probe_promise = APIClient.request<void>({
+                method: 'HEAD',
+                url: subtitle_path,
+                signal: abort_controller.signal,
+                timeout: 1500,
+                validateStatus: (status) => status === 200 || status === 404,
+            }).then((response) => {
+                if (this.subtitle_discovery_abort_controller === abort_controller) {
+                    this.subtitle_discovery_abort_controller = null;
+                }
+                return response.type === 'success' && response.status === 200
+                    ? Utils.api_base_url + subtitle_path
+                    : undefined;
+            }).catch(() => {
+                if (this.subtitle_discovery_abort_controller === abort_controller) {
+                    this.subtitle_discovery_abort_controller = null;
+                }
+                return undefined;
+            });
         }
 
         // ブラウザが H.265 / HEVC の再生に対応しているとき、以下の条件で H.265 / HEVC で再生する:
@@ -589,27 +637,11 @@ class PlayerController {
             }
         })();
 
-        // 埋め込み字幕がない録画だけ、同名 WebVTT を DPlayer の標準字幕機能へ渡す。
-        // オフライン再生はサーバーへアクセスせず、字幕の描画・切り替えは DPlayer に任せる。
+        // 先行開始していた同名 WebVTT の確認結果を回収する
         let webvtt_subtitle_url: string | undefined;
-        if (this.playback_mode === 'Video' && player_store.is_offline_playback === false) {
-            const subtitle_path = `/videos/${player_store.recorded_program.id}/subtitles/webvtt`;
-            const abort_controller = new AbortController();
-            this.subtitle_discovery_abort_controller = abort_controller;
-            const response = await APIClient.request<void>({
-                method: 'HEAD',
-                url: subtitle_path,
-                signal: abort_controller.signal,
-                timeout: 5000,
-                validateStatus: (status) => status === 200 || status === 404,
-            });
-            if (this.subtitle_discovery_abort_controller === abort_controller) {
-                this.subtitle_discovery_abort_controller = null;
-            }
+        if (webvtt_subtitle_probe_promise !== null) {
+            webvtt_subtitle_url = await webvtt_subtitle_probe_promise;
             if (generation !== this.initialization_generation || this.disposed) return;
-            if (response.type === 'success' && response.status === 200) {
-                webvtt_subtitle_url = Utils.api_base_url + subtitle_path;
-            }
         }
 
         // DPlayer を初期化
@@ -1270,26 +1302,21 @@ class PlayerController {
                     PRACallback: async (index: number) => {
                         // 設定で文字スーパーが無効なら実行しない
                         if (is_show_superimpose === false) return;
-                        // index に応じた内蔵音を鳴らす
-                        // ref: https://ics.media/entry/200427/
-                        // ref: https://www.ipentec.com/document/javascript-web-audio-api-change-volume
-                        // 自動再生ポリシーに引っかかったなどで AudioContext が一時停止されている場合、一度 resume() する必要がある
-                        // resume() するまでに何らかのユーザーのジェスチャーが行われているはず…
-                        // なくても動くこともあるみたいだけど、念のため
-                        if (this.romsounds_context.state === 'suspended') {
-                            await this.romsounds_context.resume();
+                        const romsounds = await PlayerController.ensureRomSoundsLoaded();
+                        if (romsounds === null) return;
+                        const buffer = romsounds.buffers[index];
+                        if (buffer === undefined) return;
+                        // 自動再生ポリシーで一時停止している AudioContext を再開する
+                        if (romsounds.context.state === 'suspended') {
+                            await romsounds.context.resume();
                         }
-                        // index で指定された音声データを読み込み
-                        const buffer_source_node = this.romsounds_context.createBufferSource();
-                        buffer_source_node.buffer = this.romsounds_buffers[index];
-                        // GainNode につなげる
-                        const gain_node = this.romsounds_context.createGain();
+                        const buffer_source_node = romsounds.context.createBufferSource();
+                        buffer_source_node.buffer = buffer;
+                        const gain_node = romsounds.context.createGain();
                         buffer_source_node.connect(gain_node);
-                        // 出力につなげる
-                        gain_node.connect(this.romsounds_context.destination);
+                        gain_node.connect(romsounds.context.destination);
                         // 音量を元の wav の3倍にする (1倍だと結構小さめ)
                         gain_node.gain.value = 3;
-                        // 再生開始
                         buffer_source_node.start(0);
                     }
                 },

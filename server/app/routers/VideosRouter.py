@@ -641,6 +641,16 @@ async def GetThumbnailResponse(
     # サムネイル画像のファイル情報を取得
     stat_result = await thumbnail_path.stat()
 
+    # revision クエリ付きかつ録画完了済みのサムネイルは、再生成・差し替え時に revision が単調増加して URL が変わるため、
+    # ブラウザ側で 24 時間キャッシュさせて一覧再訪問時の 304 再検証・DB クエリを省く。
+    ## revision なし（旧クライアントや録画中番組）は従来通り must-revalidate とする。
+    has_revision_param = bool(request.query_params.get('revision'))
+    cache_control = (
+        'public, no-transform, max-age=86400'
+        if has_revision_param and recorded_program.recorded_video.status != 'Recording'
+        else 'public, no-transform, max-age=0, must-revalidate'
+    )
+
     # FileResponse を生成
     ## 事前に stat_result を渡すことで、返却前に ETag を含む返却予定のレスポンスヘッダーを確認できる
     response = FileResponse(
@@ -648,9 +658,7 @@ async def GetThumbnailResponse(
         media_type = media_type,
         stat_result = stat_result,
         headers = {
-            # サムネイル再生成後も URL は変わらないため、immutable や長期間の fresh cache を指定してはいけない。
-            ## 毎回 ETag を再検証させることで、未変更時は 304 の軽量レスポンスを返し、再生成時だけ新しい画像を配信する。
-            'Cache-Control': 'public, no-transform, max-age=0, must-revalidate',
+            'Cache-Control': cache_control,
         },
     )
 
@@ -875,16 +883,18 @@ async def VideosAPI(
         total_params = filter_params
 
     try:
-        # データベースから直接クエリを実行
+        # データベースから一覧と総件数を並行取得する
         conn = connections.get('default')
-        rows = await conn.execute_query(query, params)
-        total_result = await conn.execute_query(total_query, total_params)
+        rows, total_result = await asyncio.gather(
+            conn.execute_query(query, params),
+            conn.execute_query(total_query, total_params),
+        )
         total = total_result[1][0]['count']
 
-        # 結果を Pydantic モデルに変換
-        recorded_programs: list[schemas.RecordedProgram] = []
-        for row in rows[1]:  # rows[0] はカラム情報、rows[1] が実際のデータ
-            recorded_programs.append(await ConvertRowToRecordedProgram(row))
+        # 結果を Pydantic モデルへ並行変換する (録画中スナップショット取得も含め直列待機しない)
+        recorded_programs: list[schemas.RecordedProgram] = list(await asyncio.gather(
+            *(ConvertRowToRecordedProgram(row) for row in rows[1]),
+        ))
 
         # order が 'ids' の場合は、指定された順序を維持する
         if ids is not None and order == 'ids':
@@ -1078,16 +1088,18 @@ async def VideosSearchAPI(
     total_params = params[:-2]  # LIMIT と OFFSET を除外
 
     try:
-        # データベースから直接クエリを実行
+        # データベースから一覧と総件数を並行取得する
         conn = connections.get('default')
-        rows = await conn.execute_query(query, params)
-        total_result = await conn.execute_query(total_query, total_params)
+        rows, total_result = await asyncio.gather(
+            conn.execute_query(query, params),
+            conn.execute_query(total_query, total_params),
+        )
         total = total_result[1][0]['count']
 
-        # 結果を Pydantic モデルに変換
-        recorded_programs: list[schemas.RecordedProgram] = []
-        for row in rows[1]:  # rows[0] はカラム情報、rows[1] が実際のデータ
-            recorded_programs.append(await ConvertRowToRecordedProgram(row))
+        # 結果を Pydantic モデルへ並行変換する (録画中スナップショット取得も含め直列待機しない)
+        recorded_programs: list[schemas.RecordedProgram] = list(await asyncio.gather(
+            *(ConvertRowToRecordedProgram(row) for row in rows[1]),
+        ))
 
         return schemas.RecordedPrograms(
             total = total,

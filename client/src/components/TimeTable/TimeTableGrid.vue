@@ -44,11 +44,11 @@
                     </div>
                     <!-- 番組グリッド本体 -->
                     <div class="timetable-grid__content">
-                    <!-- 各チャンネルの番組列 -->
+                    <!-- 各チャンネルの番組列 (水平ビューポート付近の列のみ描画して BS/CS の DOM 数を抑える) -->
                     <div class="timetable-grid__channel-column"
-                        v-for="(channelData, channelIndex) in channels" :key="channelData.channel.id"
+                        v-for="item in visibleChannelColumns" :key="item.channelData.channel.id"
                         :style="{
-                            left: `${channelIndex * channelWidth}px`,
+                            left: `${item.channelIndex * channelWidth}px`,
                             width: `${channelWidth}px`,
                             height: `${totalHeight}px`,
                         }">
@@ -58,41 +58,41 @@
                         </div>
                         <!-- 番組セル -->
                         <!-- サブチャンネルが存在するチャンネルでは、メインチャンネルも半分の幅で左半分に配置 -->
-                        <template v-for="program in channelData.programs" :key="program.id">
+                        <template v-for="program in item.channelData.programs" :key="program.id">
                             <TimeTableProgramCell
                                 v-if="isProgramVisible(program)"
                                 :program="program"
-                                :channel="channelData.channel"
+                                :channel="item.channelData.channel"
                                 :hourHeight="hourHeight"
-                                :channelWidth="getProgramCellWidth(channelData, program, false)"
+                                :channelWidth="getProgramCellWidth(item.channelData, program, false)"
                                 :fullChannelWidth="channelWidth"
-                                :isSplit="getSplitState(channelData, program, false)"
+                                :isSplit="getSplitState(item.channelData, program, false)"
                                 :viewportHeight="viewportHeight"
                                 :channelHeaderHeight="channelHeaderHeight"
                                 :isScrollAtBottom="isScrollAtBottom"
                                 :isSelected="selectedProgramId === program.id"
                                 :isPast="isPastProgram(program)"
                                 :is36HourDisplay="props.is36HourDisplay"
-                                :isNextReserved="isNextProgramReserved(channelData, program, false)"
+                                :isNextReserved="isNextProgramReserved(program, false)"
                                 :resizeTrigger="windowResizeCounter"
                                 @click="onProgramClick(program)"
-                                @show-detail="$emit('show-program-detail', program.id, channelData.channel, program)"
-                                @quick-reserve="$emit('quick-reserve', program.id, channelData.channel, program)"
+                                @show-detail="$emit('show-program-detail', program.id, item.channelData.channel, program)"
+                                @quick-reserve="$emit('quick-reserve', program.id, item.channelData.channel, program)"
                             />
                         </template>
                         <!-- サブチャンネル番組 (マルチ編成) -->
                         <!-- サブチャンネルは右半分に配置 -->
-                        <template v-if="hasSubchannels(channelData)">
-                            <template v-for="subchannel in getSubchannels(channelData)" :key="subchannel.channel.id">
+                        <template v-if="hasSubchannels(item.channelData)">
+                            <template v-for="subchannel in getSubchannels(item.channelData)" :key="subchannel.channel.id">
                                 <template v-for="program in subchannel.programs" :key="program.id">
                                     <TimeTableProgramCell
                                         v-if="isProgramVisible(program)"
                                         :program="program"
                                         :channel="subchannel.channel"
                                         :hourHeight="hourHeight"
-                                        :channelWidth="getProgramCellWidth(channelData, program, true)"
+                                        :channelWidth="getProgramCellWidth(item.channelData, program, true)"
                                         :fullChannelWidth="channelWidth"
-                                        :isSplit="getSplitState(channelData, program, true)"
+                                        :isSplit="getSplitState(item.channelData, program, true)"
                                         :viewportHeight="viewportHeight"
                                         :channelHeaderHeight="channelHeaderHeight"
                                         :isScrollAtBottom="isScrollAtBottom"
@@ -100,7 +100,7 @@
                                         :isSelected="selectedProgramId === program.id"
                                         :isPast="isPastProgram(program)"
                                         :is36HourDisplay="props.is36HourDisplay"
-                                        :isNextReserved="isNextProgramReserved(channelData, program, true)"
+                                        :isNextReserved="isNextProgramReserved(program, true)"
                                         :resizeTrigger="windowResizeCounter"
                                         @click="onProgramClick(program)"
                                         @show-detail="$emit('show-program-detail', program.id, subchannel.channel, program)"
@@ -337,6 +337,73 @@ function hasSubchannels(channelData: ITimeTableChannel): boolean {
  */
 const programTimeCache = new Map<string, { start: number; end: number }>();
 const splitStateCache = new Map<string, boolean>();
+// 「次の番組が予約されているか」の事前計算済みキー集合 (O(1) 参照)
+const nextReservedProgramKeys = ref<Set<string>>(new Set());
+// 過去番組判定用の現在時刻 (1分間隔で更新し、セルごとの dayjs() 生成を避ける)
+const nowMs = ref<number>(Date.now());
+let nowMsTimerId: number | null = null;
+// 水平方向の可視チャンネル列範囲 (オーバースキャン込み)
+const visibleChannelStartIndex = ref<number>(0);
+const visibleChannelEndIndex = ref<number>(Number.MAX_SAFE_INTEGER);
+const HORIZONTAL_CHANNEL_OVERSCAN = 2;
+
+const visibleChannelColumns = computed(() => {
+    const start = Math.max(0, visibleChannelStartIndex.value);
+    const end = Math.min(props.channels.length, visibleChannelEndIndex.value);
+    const columns: Array<{ channelData: ITimeTableChannel; channelIndex: number }> = [];
+    for (let index = start; index < end; index += 1) {
+        columns.push({ channelData: props.channels[index], channelIndex: index });
+    }
+    return columns;
+});
+
+function updateVisibleChannelRange(current_scroll_left: number): boolean {
+    if (scrollAreaRef.value === null || channelWidth.value <= 0) {
+        return false;
+    }
+    const contentViewportWidth = Math.max(0, scrollAreaRef.value.clientWidth - timeScaleWidth.value);
+    if (contentViewportWidth <= 0) {
+        return false;
+    }
+    const start = Math.max(0, Math.floor(current_scroll_left / channelWidth.value) - HORIZONTAL_CHANNEL_OVERSCAN);
+    const end = Math.min(
+        props.channels.length,
+        Math.ceil((current_scroll_left + contentViewportWidth) / channelWidth.value) + HORIZONTAL_CHANNEL_OVERSCAN,
+    );
+    if (visibleChannelStartIndex.value !== start || visibleChannelEndIndex.value !== end) {
+        visibleChannelStartIndex.value = start;
+        visibleChannelEndIndex.value = end;
+        return true;
+    }
+    return false;
+}
+
+function rebuildNextReservedProgramKeys(channels: ITimeTableChannel[]): void {
+    const nextKeys = new Set<string>();
+    const collect = (programs: ITimeTableProgram[], isSubchannel: boolean) => {
+        if (programs.length === 0) return;
+        const reservedStartTimes = new Set<number>();
+        for (const program of programs) {
+            if ('reservation' in program && program.reservation !== null) {
+                reservedStartTimes.add(getProgramTimeRange(program).start);
+            }
+        }
+        if (reservedStartTimes.size === 0) return;
+        for (const program of programs) {
+            if (reservedStartTimes.has(getProgramTimeRange(program).end)) {
+                nextKeys.add(`${program.id}:${isSubchannel ? 'sub' : 'main'}`);
+            }
+        }
+    };
+    for (const channelData of channels) {
+        collect(channelData.programs, false);
+        const subPrograms = getAllSubchannelPrograms(channelData);
+        if (subPrograms.length > 0) {
+            collect(subPrograms, true);
+        }
+    }
+    nextReservedProgramKeys.value = nextKeys;
+}
 
 function getProgramTimeRange(program: ITimeTableProgram): { start: number; end: number } {
     if (program === undefined || program === null) {
@@ -482,32 +549,18 @@ function getAllSubchannelPrograms(channelData: ITimeTableChannel): ITimeTablePro
  * 番組が過去のものかどうか判定
  */
 function isPastProgram(program: ITimeTableProgram): boolean {
-    const end_time = dayjs(program.end_time);
-    return end_time.isBefore(dayjs());
+    return getProgramTimeRange(program).end < nowMs.value;
 }
 
 /**
- * 次の番組が予約されているかを判定
+ * 次の番組が予約されているかを判定 (事前計算済み Set から O(1) で取得)
  * 隣り合う予約済み番組の border 重複を避けるために使用
- * @param channelData チャンネルデータ
- * @param program 対象の番組
- * @param isSubchannel サブチャンネルかどうか
- * @returns 次の番組が予約されている場合は true
  */
 function isNextProgramReserved(
-    channelData: ITimeTableChannel,
     program: ITimeTableProgram,
     isSubchannel: boolean,
 ): boolean {
-    // 対象の番組リストを取得
-    const programs = isSubchannel ? getAllSubchannelPrograms(channelData) : channelData.programs;
-    // 現在の番組の終了時刻と一致する開始時刻を持つ番組を探す
-    const programEndTime = dayjs(program.end_time).valueOf();
-    const nextProgram = programs.find((p) => {
-        return dayjs(p.start_time).valueOf() === programEndTime;
-    });
-    // 次の番組が存在し、予約されている場合は true
-    return nextProgram !== undefined && 'reservation' in nextProgram && nextProgram.reservation !== null;
+    return nextReservedProgramKeys.value.has(`${program.id}:${isSubchannel ? 'sub' : 'main'}`);
 }
 
 /**
@@ -535,7 +588,8 @@ function applyScrollUpdate(): void {
         isScrollAtBottom.value = isAtBottom;
     }
     const isRangeUpdated = updateVisibleRangeIfNeeded(scrollY);
-    if (isRangeUpdated) {
+    const isChannelRangeUpdated = updateVisibleChannelRange(scrollX);
+    if (isRangeUpdated || isChannelRangeUpdated) {
         scheduleStickyObserveUpdate();
     }
 
@@ -669,7 +723,7 @@ function setupStickyObserver(): void {
                 cell.classList.remove('timetable-program-cell--fixed');
                 const content = cell.querySelector<HTMLElement>('.timetable-program-cell__content');
                 if (content !== null) {
-                    content.style.paddingTop = '';
+                    content.style.transform = '';
                 }
             }
         }
@@ -688,31 +742,40 @@ function setupStickyObserver(): void {
 
 /**
  * スティッキー中の番組セルの表示位置を調整する
+ * 全 DOM 読み取りを書き込みより前にまとめて強制同期レイアウト (layout thrashing) を防ぎ、
+ * paddingTop の代わりに transform: translate3d を使ってコンポジタ層だけで移動させる
  */
 function updateStickyContentOffset(): void {
     if (scrollAreaRef.value === null) return;
     if (stickyProgramCells.size === 0) return;
 
     const topEdge = scrollAreaRef.value.getBoundingClientRect().top + channelHeaderHeight.value;
+    const pendingWrites: Array<{ content: HTMLElement; offset: number }> = [];
 
+    // Phase 1: 読み取りのみをまとめて実行
     stickyProgramCells.forEach((cell) => {
         const content = cell.querySelector<HTMLElement>('.timetable-program-cell__content');
         if (content === null) return;
 
-        const cellTop = cell.getBoundingClientRect().top;
-        const base = topEdge - cellTop;
+        const cellRect = cell.getBoundingClientRect();
+        const base = topEdge - cellRect.top;
         if (base <= 0) {
-            content.style.paddingTop = '';
+            pendingWrites.push({ content, offset: 0 });
             return;
         }
 
         const rawHeight = cell.style.getPropertyValue('--timetable-cell-height');
-        const cellHeight = rawHeight ? Number.parseFloat(rawHeight) : cell.getBoundingClientRect().height;
+        const cellHeight = rawHeight ? Number.parseFloat(rawHeight) : cellRect.height;
         const maxOffset = Math.max(0, cellHeight - STICKY_MIN_VISIBLE_HEIGHT);
         const reserveOffset = cell.classList.contains('timetable-program-cell--reserved') ? 3 : 0;
         const resolvedOffset = Math.min(base, maxOffset);
-        content.style.paddingTop = `${STICKY_BASE_PADDING + Math.max(resolvedOffset - reserveOffset, 0)}px`;
+        pendingWrites.push({ content, offset: Math.max(resolvedOffset - reserveOffset, 0) });
     });
+
+    // Phase 2: 書き込みのみをまとめて実行 (GPU コンポジタで完結する translate3d)
+    for (const { content, offset } of pendingWrites) {
+        content.style.transform = offset > 0 ? `translate3d(0, ${offset}px, 0)` : '';
+    }
 }
 
 // リサイズイベントハンドラー (デバウンス処理付き)
@@ -1196,6 +1259,11 @@ onMounted(async () => {
 
     // 直近のタッチ操作時刻を更新 (パッシブリスナーで負荷を最小限に)
     window.addEventListener('touchstart', onTouchStart, { passive: true });
+    nowMs.value = Date.now();
+    nowMsTimerId = window.setInterval(() => {
+        nowMs.value = Date.now();
+    }, 60 * 1000);
+    rebuildNextReservedProgramKeys(props.channels);
 
     // データロード完了後に初期スクロール位置を設定
     await nextTick();
@@ -1221,6 +1289,10 @@ onBeforeUnmount(() => {
     if (resizeDebounceTimerId !== null) {
         clearTimeout(resizeDebounceTimerId);
         resizeDebounceTimerId = null;
+    }
+    if (nowMsTimerId !== null) {
+        clearInterval(nowMsTimerId);
+        nowMsTimerId = null;
     }
 
     // wheel イベントリスナーを解除
@@ -1259,7 +1331,9 @@ onUnmounted(() => {
 watch(() => props.channels, async (newChannels, oldChannels) => {
     programTimeCache.clear();
     splitStateCache.clear();
+    rebuildNextReservedProgramKeys(newChannels);
     updateVisibleRange(currentScrollTop);
+    updateVisibleChannelRange(pendingScrollLeft.value);
     scheduleStickyObserveUpdate();
 
     // 初回ロード時（空→データあり）のみスクロール
@@ -1274,6 +1348,11 @@ watch(() => props.channels, async (newChannels, oldChannels) => {
 
 watch([hourHeight, viewportHeight], () => {
     updateVisibleRange(currentScrollTop);
+    scheduleStickyObserveUpdate();
+});
+
+watch([channelWidth, windowResizeCounter], () => {
+    updateVisibleChannelRange(pendingScrollLeft.value);
     scheduleStickyObserveUpdate();
 });
 
@@ -1438,9 +1517,13 @@ watch(() => timetableStore.display_start_time, (value) => {
 
     &__next-day-button {
         bottom: 16px;
+        transition: bottom 0.2s ease;
+        @media (prefers-reduced-motion: reduce) {
+            transition: none;
+        }
         @include smartphone-vertical {
-            // スマホ縦画面ではボトムナビゲーションバーの上に配置
-            bottom: calc(56px + 14px + env(safe-area-inset-bottom));
+            // スマホ縦画面ではボトムナビゲーションバーとミニプレイヤーの上に配置
+            bottom: calc(56px + env(safe-area-inset-bottom) + max(14px, var(--mobile-floating-player-clearance, 0px)));
         }
     }
 

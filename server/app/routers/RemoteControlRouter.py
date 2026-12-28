@@ -1,6 +1,7 @@
 import asyncio
 import ipaddress
 import socket
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -78,10 +79,17 @@ def GetBearerToken(authorization: str | None) -> str | None:
     return token.strip()
 
 
-def IsLocalVisitor(host: str) -> bool:
-    address = ipaddress.ip_address(host)
-    if address.is_loopback:
-        return True
+_LOCAL_NETWORKS_CACHE_TTL_SECONDS = 60.0
+_local_networks_cache: tuple[float, tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]] | None = None
+
+
+def _GetLocalInterfaceNetworks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    global _local_networks_cache
+    now = time.monotonic()
+    if _local_networks_cache is not None and (now - _local_networks_cache[0]) < _LOCAL_NETWORKS_CACHE_TTL_SECONDS:
+        return _local_networks_cache[1]
+
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
     for interfaces in psutil.net_if_addrs().values():
         for interface in interfaces:
             if interface.family not in (socket.AF_INET, socket.AF_INET6) or interface.netmask is None:
@@ -90,9 +98,20 @@ def IsLocalVisitor(host: str) -> bool:
             mask = interface.netmask.split('%')[0]
             prefix = ipaddress.ip_address(mask).packed.hex()
             prefix_length = sum(byte.bit_count() for byte in bytes.fromhex(prefix))
-            network = ipaddress.ip_network(f'{local}/{prefix_length}', strict=False)
-            if address.version == network.version and address in network:
-                return True
+            networks.append(ipaddress.ip_network(f'{local}/{prefix_length}', strict=False))
+
+    cached = tuple(networks)
+    _local_networks_cache = (now, cached)
+    return cached
+
+
+def IsLocalVisitor(host: str) -> bool:
+    address = ipaddress.ip_address(host)
+    if address.is_loopback:
+        return True
+    for network in _GetLocalInterfaceNetworks():
+        if address.version == network.version and address in network:
+            return True
     return False
 
 
@@ -150,20 +169,28 @@ async def BroadcastRemoteDeviceList(user_id: int) -> None:
 
     # WebSocket 送信中に接続一覧の更新を止めないよう、ロック内ではスナップショットだけを作る。
     async with REMOTE_DEVICE_CONNECTIONS_LOCK:
-        rooms = [(key, list(subscribers), BuildRemoteDeviceList(*key)) for key, subscribers in REMOTE_DEVICE_SUBSCRIBERS.items()
+        rooms = [(key, list(subscribers), BuildRemoteDeviceList(*key).model_dump(mode='json'))
+                 for key, subscribers in REMOTE_DEVICE_SUBSCRIBERS.items()
                  if key[0] == user_id or key[1]]
 
-    disconnected_subscribers: list[WebSocket] = []
-    deliveries = [(subscriber, device_list) for _, subscribers, device_list in rooms for subscriber in subscribers]
-    for subscriber, device_list in deliveries:
+    deliveries = [(subscriber, payload) for _, subscribers, payload in rooms for subscriber in subscribers]
+    if not deliveries:
+        return
+
+    async def send_one(subscriber: WebSocket, payload: dict[str, Any]) -> WebSocket | None:
         try:
             await asyncio.wait_for(
-                subscriber.send_json(device_list.model_dump(mode='json')),
+                subscriber.send_json(payload),
                 timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS,
             )
+            return None
         except (TimeoutError, RuntimeError, WebSocketDisconnect) as ex:
-            disconnected_subscribers.append(subscriber)
             logging.warning('[RemoteControlRouter] Failed to broadcast the remote device list.', exc_info=ex)
+            return subscriber
+
+    # 1つの休眠タブのタイムアウトで他クライアントや受信ループが3秒止まらないよう並行送信する。
+    results = await asyncio.gather(*(send_one(subscriber, payload) for subscriber, payload in deliveries))
+    disconnected_subscribers = [subscriber for subscriber in results if subscriber is not None]
 
     # 配信中に切断を検出した購読者だけをユーザーの部屋から取り除く。
     if len(disconnected_subscribers) > 0:
@@ -429,11 +456,13 @@ async def RemoteDeviceSubscriberAPI(websocket: WebSocket):
         REMOTE_DEVICE_SUBSCRIBERS.setdefault((user_id, local), set()).add(websocket)
 
     try:
-        # 初期配信中に切断・タイムアウトしても finally で部屋から必ず取り除ける状態にしてから送信を始める。
-        if user_id is None:
-            await websocket.send_json(BuildRemoteDeviceList(None, local).model_dump(mode='json'))
-        else:
-            await BroadcastRemoteDeviceList(user_id)
+        # 初期配信は参加した自身の WebSocket にのみ送信し、既存の他クライアントへ不要なブロードキャストを送らない。
+        async with REMOTE_DEVICE_CONNECTIONS_LOCK:
+            initial_payload = BuildRemoteDeviceList(user_id, local).model_dump(mode='json')
+        await asyncio.wait_for(
+            websocket.send_json(initial_payload),
+            timeout=REMOTE_WEBSOCKET_SEND_TIMEOUT_SECONDS,
+        )
         # 続けてオンラインの各テレビへ再送を要求し、ブラウザ参加直前の状態変化や古いスナップショットを解消する。
         if user_id is not None:
             await RequestRemoteDeviceStates(user_id)

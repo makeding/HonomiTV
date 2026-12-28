@@ -99,7 +99,8 @@ type DecoratedProgramInfoCache = {
     description: string;
 };
 
-// 番組情報の装飾結果をキャッシュして、スクロール時の再計算を抑える
+// 番組情報の装飾結果をキャッシュして、スクロール時の再計算を抑える (日付切替での無制限増加を防ぐ)
+const DECORATED_PROGRAM_INFO_CACHE_MAX_SIZE = 2000;
 const decorated_program_info_cache = new Map<string, DecoratedProgramInfoCache>();
 
 /**
@@ -121,6 +122,9 @@ function getDecoratedProgramInfo(program: ITimeTableProgram, key: 'title' | 'des
     if (cache === undefined ||
         cache.raw_title !== raw_title ||
         cache.raw_description !== raw_description) {
+        if (decorated_program_info_cache.size >= DECORATED_PROGRAM_INFO_CACHE_MAX_SIZE) {
+            decorated_program_info_cache.clear();
+        }
         const decorated_title = ProgramUtils.decorateProgramInfo(program, 'title');
         const decorated_description = ProgramUtils.decorateProgramInfo(program, 'description');
         decorated_program_info_cache.set(program.id, {
@@ -180,6 +184,7 @@ const gguideImageURL = computed(() => {
     return id ? `${Utils.api_base_url}/programs/gguide/images/${id}` : null;
 });
 const expandedHeight = ref<number>(0);
+const expandedScrollTop = ref<number | null>(null);
 
 // 定数
 const RESERVATION_ICON = 'fluent:timer-16-filled';
@@ -423,19 +428,22 @@ const cellStyle = computed(() => {
         style.height = `${cellHeight.value}px`;
     }
 
-    // 展開時に下端がはみ出す場合は、表示領域内に収まるよう上方向にずらす
-    if (isExpanded.value && props.viewportHeight > 0 && props.isScrollAtBottom === true) {
-        const effectiveHeight = expandedHeight.value > 0 ? expandedHeight.value : cellHeight.value;
-        const scrollTopAtBottom = Math.max(0, gridTotalHeight.value - props.viewportHeight);
-        const viewportBottom = scrollTopAtBottom + props.viewportHeight;
-        const cellBottom = cellY.value + effectiveHeight;
-        const isLastRow = cellY.value + cellHeight.value >= gridTotalHeight.value - 1;
-        if (cellBottom > viewportBottom && isLastRow) {
-            const overflow = cellBottom - viewportBottom;
-            const maxShift = Math.max(0, cellY.value - scrollTopAtBottom);
-            const shiftY = Math.min(overflow, maxShift);
-            if (shiftY > 0) {
-                style.transform = `translateY(-${shiftY}px)`;
+    // 展開時に現在の表示領域の下端からはみ出す場合は、操作ボタンまで画面内に収まるよう上方向にずらす
+    if (isExpanded.value && props.viewportHeight > 0) {
+        const currentEffectiveHeight = expandedHeight.value > 0 ? expandedHeight.value : cellHeight.value;
+        const resolvedScrollTop = expandedScrollTop.value !== null
+            ? expandedScrollTop.value
+            : (props.isScrollAtBottom === true ? Math.max(0, gridTotalHeight.value - props.viewportHeight) : null);
+        if (resolvedScrollTop !== null) {
+            const viewportBottom = resolvedScrollTop + props.viewportHeight;
+            const cellBottom = cellY.value + currentEffectiveHeight;
+            if (cellBottom > viewportBottom) {
+                const overflow = cellBottom - viewportBottom + 8;
+                const maxShift = Math.max(0, cellY.value - resolvedScrollTop);
+                const shiftY = Math.min(overflow, maxShift);
+                if (shiftY > 0) {
+                    style.transform = `translateY(-${shiftY}px)`;
+                }
             }
         }
     }
@@ -487,15 +495,18 @@ function onQuickReserve(): void {
     emit('quick-reserve');
 }
 
-// 展開時にセルの実高さを取得する
+// 展開時にセルの実高さと現在のスクロール位置を取得する
 watch(isExpanded, async (value) => {
     if (value === false) {
         expandedHeight.value = 0;
+        expandedScrollTop.value = null;
         return;
     }
 
     await nextTick();
     if (cellRef.value !== null) {
+        const scrollArea = cellRef.value.closest<HTMLElement>('.timetable-grid__scroll-area');
+        expandedScrollTop.value = scrollArea !== null ? scrollArea.scrollTop : null;
         expandedHeight.value = Math.max(cellRef.value.getBoundingClientRect().height, cellHeight.value);
     }
 });

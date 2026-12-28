@@ -9,7 +9,7 @@
                 <div class="timetable-controls">
                     <!-- チャンネル種別セレクター -->
                     <v-select class="timetable-controls__channel-type" variant="outlined" density="compact" hide-details
-                        :items="channelTypeItems" v-model="selectedChannelTypeDisplay"
+                        :items="channelTypeItems" :model-value="selectedChannelTypeDisplay"
                         @update:model-value="onChannelTypeChange">
                     </v-select>
                     <!-- 日付セレクター -->
@@ -24,7 +24,7 @@
                                     {{ formattedSelectedDate }}
                                 </v-btn>
                             </template>
-                            <v-date-picker v-model="selectedDateForPicker" color="primary"
+                            <v-date-picker :model-value="selectedDateForPicker" color="primary"
                                 :min="datePickerMinDate" :max="datePickerMaxDate"
                                 :allowed-dates="isDateSelectable"
                                 @update:model-value="onDatePickerChange">
@@ -58,6 +58,13 @@
         <main>
             <Navigation :icon-only="isNavigationIconOnly" />
             <div class="timetable-container" :class="{'timetable-container--loading': timetableStore.is_loading}">
+                <v-progress-linear
+                    v-if="timetableStore.is_loading"
+                    class="timetable-loading-bar"
+                    color="primary"
+                    height="3"
+                    indeterminate
+                />
                 <SPHeaderBar />
                 <v-alert v-if="selectedChannelTypeDisplay === 'ネット' && timetableStore.source_errors.IPTV !== null"
                     class="mx-4 mt-3" type="error" variant="tonal" density="compact">
@@ -68,7 +75,7 @@
                 <div class="timetable-controls-mobile" v-if="isCompactControls">
                     <div class="timetable-controls-mobile__inner">
                         <v-select class="timetable-controls-mobile__channel-type" variant="outlined" density="compact" hide-details
-                            :items="channelTypeItems" v-model="selectedChannelTypeDisplay"
+                            :items="channelTypeItems" :model-value="selectedChannelTypeDisplay"
                             @update:model-value="onChannelTypeChange">
                         </v-select>
                         <div class="timetable-controls-mobile__date">
@@ -78,7 +85,7 @@
                                         {{ formattedSelectedDate }}
                                     </v-btn>
                                 </template>
-                                <v-date-picker v-model="selectedDateForPicker" color="primary"
+                                <v-date-picker :model-value="selectedDateForPicker" color="primary"
                                     :min="datePickerMinDate" :max="datePickerMaxDate"
                                     :allowed-dates="isDateSelectable"
                                     @update:model-value="onDatePickerChange">
@@ -315,13 +322,8 @@ const channelTypeItems = computed(() => {
     return items;
 });
 
-// 選択中のチャンネルタイプの表示用値
-const selectedChannelTypeDisplay = computed({
-    get: () => timetableStore.selected_channel_type,
-    set: (value: ChannelTypePretty) => {
-        timetableStore.changeChannelType(value);
-    },
-});
+// 選択中のチャンネルタイプの表示用値 (変更は onChannelTypeChange からのみ行う)
+const selectedChannelTypeDisplay = computed(() => timetableStore.selected_channel_type);
 
 // 時間選択の選択肢 (4時間ごと)
 const timeItems = computed(() => {
@@ -395,14 +397,8 @@ function fromDatePickerDate(value: Date): Dayjs {
     return dayjs(dayjsOriginal(value).format('YYYY-MM-DD[T04:00:00+09:00]'));
 }
 
-// v-date-picker 用の日付値 (v-date-picker は Date 型を要求するため、境界で変換)
-const selectedDateForPicker = computed({
-    get: () => toDatePickerDate(timetableStore.selected_date),
-    set: (value: Date) => {
-        // v-date-picker は時刻を 00:00 にするので、4:00 に調整
-        timetableStore.changeDate(fromDatePickerDate(value));
-    },
-});
+// v-date-picker 用の日付値 (変更は onDatePickerChange からのみ行う)
+const selectedDateForPicker = computed(() => toDatePickerDate(timetableStore.selected_date));
 
 // 前の日に移動できるか
 // ストアの computed を使用 (36時間表示モード時の date_display_offset を考慮した判定)
@@ -904,6 +900,14 @@ watch(() => timetableStore.selected_date, () => {
     &--loading {
         pointer-events: none;
     }
+}
+
+.timetable-loading-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 60;
 }
 
 // PC 版の番組表コントロール

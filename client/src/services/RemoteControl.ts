@@ -27,6 +27,8 @@ export interface IRemoteSubtitleLanguage {
     display_name: string;
 }
 
+export type RemoteSleepTimerMode = 'Off' | 'Minutes' | 'EndOfProgram';
+
 export type RemoteCommand =
     | {type: 'SelectSource'; source_id: string;}
     | {type: 'OpenLive'; display_channel_id: string;}
@@ -47,6 +49,10 @@ export type RemoteCommand =
     | {type: 'CyclePlaybackSpeed';}
     | {type: 'ToggleKaraoke';}
     | {type: 'ToggleLCrop';}
+    | {type: 'TakeCapture';}
+    | {type: 'ToggleComment';}
+    | {type: 'ToggleScreenOff';}
+    | {type: 'SetSleepTimer'; mode: RemoteSleepTimerMode; minutes?: number;}
     | {type: 'DataBroadcastKey'; key: RemoteDataBroadcastKey;};
 
 export type RemoteCMSkipMode = 'Off' | 'Manual' | 'Auto';
@@ -104,6 +110,10 @@ export interface IRemotePlaybackState {
     can_change_speed?: boolean;
     is_karaoke_enabled?: boolean;
     is_l_crop_enabled?: boolean;
+    is_comment_enabled?: boolean;
+    is_screen_off?: boolean;
+    sleep_timer_mode?: RemoteSleepTimerMode;
+    sleep_timer_remaining_seconds?: number | null;
     is_data_broadcasting_available?: boolean;
     is_data_broadcasting_active?: boolean;
     supports_nhk_exclusion: boolean;

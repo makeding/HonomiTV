@@ -441,7 +441,12 @@ async def LiveStreamEventAPI(
             'data': previous_status.model_dump_json(),
         }
 
-        while True:
+        while await request.is_disconnected() is False:
+
+            # ステータス・クライアント数変化のイベント通知を待機 (20Hz ビジーループを回避)
+            await LiveStream.waitForChannelChange(display_channel_id, timeout=5.0)
+            if await request.is_disconnected():
+                break
 
             # 現在のライブストリームのステータスを取得
             status = live_stream.getStatus()
@@ -474,9 +479,6 @@ async def LiveStreamEventAPI(
 
                 # 取得結果を保存
                 previous_status = copy.copy(status)
-
-            # 一応スリープを入れておく
-            await asyncio.sleep(0.05)
 
     # EventSourceResponse でイベントストリームを配信する
     return EventSourceResponse(generator())
@@ -511,15 +513,12 @@ async def LivePSIArchivedDataAPI(
     # PSI/SI アーカイブデータを取得したいだけなので、接続はしない
     live_stream = LiveStream(display_channel_id, stream_quality.quality, stream_quality.encoding_options)
 
-    # LivePSIDataArchiver がまだ初期化されていない場合は、起動するまで最大10秒待つ
-    ## LivePSIDataArchiver は LiveEncodingTask が起動次第自動的に初期化されるので、ここでは待つだけ
-    for _ in range(20):
-        if live_stream.psi_data_archiver is not None:
-            break
-        await asyncio.sleep(0.5)
+    # LivePSIDataArchiver がまだ初期化されていない場合は、起動イベントを最大10秒待つ
+    ## LivePSIDataArchiver は LiveEncodingTask が起動次第自動的に初期化されるので、ここではイベント待機する
+    psi_data_archiver = await live_stream.waitForPSIDataArchiver(timeout=10.0)
 
     # 10秒待っても起動しなかった場合はエラー
-    if live_stream.psi_data_archiver is None:
+    if psi_data_archiver is None:
         logging.error(f'{live_stream.log_prefix} PSI/SI Data Archiver is not running.')
         raise HTTPException(
             status_code = status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -528,7 +527,7 @@ async def LivePSIArchivedDataAPI(
 
     # StreamingResponse で読み取ったストリームデータをストリーミングする
     # LivePSIDataArchiver.getPSIArchivedData() は AsyncGenerator なので、そのまま渡せる
-    response = StreamingResponse(live_stream.psi_data_archiver.getPSIArchivedData(request), media_type='application/octet-stream')
+    response = StreamingResponse(psi_data_archiver.getPSIArchivedData(request), media_type='application/octet-stream')
 
     # HTTP リクエストがキャンセルされたときに psisiarc を終了できるよう、StreamingResponse のインスタンスにモンキーパッチを当てる
     # モンキーパッチしている理由は LiveMPEGTSStreamAPI と同じ

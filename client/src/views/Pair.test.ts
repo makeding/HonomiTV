@@ -54,9 +54,10 @@ describe('テレビ連携画面', () => {
         wrapper.unmount();
     });
 
-    it('送信中の連打と成功後の再送信を防止する', async () => {
+    it('送信中の連打を防止し、成功後は完了画面とタブを閉じる案内を表示する', async () => {
         let finish!: (value: boolean) => void;
         mocks.approve.mockReturnValue(new Promise<boolean>(resolve => {finish = resolve;}));
+        const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => {});
         const wrapper = mount(Pair, options);
         await flushPromises();
         await wrapper.get('form').trigger('submit');
@@ -66,10 +67,17 @@ describe('テレビ連携画面', () => {
         expect(wrapper.get('input').attributes('disabled')).toBeDefined();
         finish(true);
         await flushPromises();
-        expect(wrapper.text()).toContain('連携しました。テレビに戻ってください。');
-        expect(wrapper.get('.pair-submit').attributes('disabled')).toBeDefined();
-        await wrapper.get('form').trigger('submit');
-        expect(mocks.approve).toHaveBeenCalledOnce();
+        expect(wrapper.text()).toContain('連携が完了しました');
+        expect(wrapper.text()).toContain('このページは閉じて問題ありません');
+        expect(wrapper.find('form').exists()).toBe(false);
+        expect(wrapper.find('.pair-signout').exists()).toBe(false);
+        await wrapper.get('.pair-close-btn').trigger('click');
+        expect(closeSpy).toHaveBeenCalledOnce();
+        expect(wrapper.text()).toContain('そのままこのタブを閉じてください');
+        await wrapper.get('.pair-another-btn').trigger('click');
+        expect(wrapper.find('form').exists()).toBe(true);
+        expect(wrapper.get('input').element.value).toBe('');
+        closeSpy.mockRestore();
         wrapper.unmount();
     });
 

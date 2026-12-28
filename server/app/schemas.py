@@ -646,6 +646,20 @@ class RemoteCommandToggleKaraoke(BaseModel):
 class RemoteCommandToggleLCrop(BaseModel):
     type: Literal['ToggleLCrop']
 
+class RemoteCommandTakeCapture(BaseModel):
+    type: Literal['TakeCapture']
+
+class RemoteCommandToggleComment(BaseModel):
+    type: Literal['ToggleComment']
+
+class RemoteCommandToggleScreenOff(BaseModel):
+    type: Literal['ToggleScreenOff']
+
+class RemoteCommandSetSleepTimer(BaseModel):
+    type: Literal['SetSleepTimer']
+    mode: Literal['Off', 'Minutes', 'EndOfProgram']
+    minutes: Annotated[int, Field(ge=1, le=360)] | None = None
+
 class RemoteCommandDataBroadcastKey(BaseModel):
     type: Literal['DataBroadcastKey']
     key: Literal['data', 'red', 'green', 'yellow', 'blue', 'up', 'down', 'left', 'right', 'enter', 'back']
@@ -656,7 +670,8 @@ RemoteCommand = Annotated[
     RemoteCommandSetCMSkipMode | RemoteCommandVolume | RemoteCommandSetVolume | RemoteCommandEnableTemporaryNHKHide | RemoteCommandSelectSource |
     RemoteCommandCycleAudioTrack | RemoteCommandToggleSubtitle | RemoteCommandCycleSubtitleLanguage |
     RemoteCommandSetPlaybackSpeed | RemoteCommandCyclePlaybackSpeed | RemoteCommandToggleKaraoke |
-    RemoteCommandToggleLCrop | RemoteCommandDataBroadcastKey,
+    RemoteCommandToggleLCrop | RemoteCommandTakeCapture | RemoteCommandToggleComment |
+    RemoteCommandToggleScreenOff | RemoteCommandSetSleepTimer | RemoteCommandDataBroadcastKey,
     Field(discriminator='type'),
 ]
 

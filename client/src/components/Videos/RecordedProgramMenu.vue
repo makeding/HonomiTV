@@ -71,10 +71,10 @@
         </v-menu>
     </div>
 
-    <RecordedFileInfoDialog :program="program" v-model:show="showVideoInfo" />
-    <OfflineVideoDownloadDialog :program="program" v-model:show="showOfflineDownload" />
+    <RecordedFileInfoDialog v-if="showVideoInfo" :program="program" v-model:show="showVideoInfo" />
+    <OfflineVideoDownloadDialog v-if="showOfflineDownload" :program="program" v-model:show="showOfflineDownload" />
 
-    <v-dialog v-model="showDeleteConfirmationDialog" max-width="750">
+    <v-dialog v-if="showDeleteConfirmationDialog" v-model="showDeleteConfirmationDialog" max-width="750">
         <v-card>
             <v-card-title class="d-flex justify-center pt-6 font-weight-bold">
                 本当に録画ファイルを削除しますか？
@@ -100,7 +100,7 @@
         </v-card>
     </v-dialog>
 
-    <v-dialog v-model="showReanalyzeConfirmation" max-width="650px" scrollable>
+    <v-dialog v-if="showReanalyzeConfirmation" v-model="showReanalyzeConfirmation" max-width="650px" scrollable>
         <v-card>
             <v-card-title class="pt-6 px-6 pb-2">
                 <Icon icon="fluent:book-arrow-clockwise-20-regular" width="22px" height="22px" />

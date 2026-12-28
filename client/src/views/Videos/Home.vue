@@ -6,14 +6,20 @@
             <div class="videos-home-container-wrapper">
                 <SPHeaderBar />
                 <div class="videos-home-container">
+                    <v-progress-linear
+                        v-if="is_loading"
+                        class="videos-home-container__loading-bar"
+                        color="primary"
+                        height="3"
+                        indeterminate
+                    />
                     <Breadcrumbs :crumbs="[
                         { name: 'ホーム', path: '/' },
                         { name: 'ビデオをみる', path: '/videos/', disabled: true },
                     ]" />
                     <RecordedProgramList
-                        v-if="recording_programs.length > 0 || is_loading"
+                        v-if="recording_programs.length > 0"
                         class="videos-home-container__recording-programs"
-                        :class="{'videos-home-container__recording-programs--loading': recording_programs.length === 0 && is_loading}"
                         title="追いかけ再生"
                         :programs="recording_programs"
                         :total="total_recording_programs"
@@ -150,11 +156,13 @@ const fetchMylistPrograms = async () => {
         return;
     }
 
-    // 録画番組を取得
-    const result = await Videos.fetchVideos('ids', 1, mylist_ids);
+    // ホーム画面に表示するのは最大4件のみなので、先頭12件だけ取得してペイロードを抑える
+    // (削除済み番組が含まれていても最大4件を確保できるよう余裕を持たせる)
+    const request_ids = mylist_ids.slice(0, 12);
+    const result = await Videos.fetchVideos('ids', 1, request_ids);
     if (result) {
         mylist_programs.value = result.recorded_programs.slice(0, 4);  // 最新4件のみ表示
-        total_mylist_programs.value = result.total;
+        total_mylist_programs.value = mylist_ids.length > request_ids.length ? mylist_ids.length : result.total;
     }
 };
 
@@ -172,11 +180,12 @@ const fetchWatchedPrograms = async () => {
         return;
     }
 
-    // 録画番組を取得
-    const result = await Videos.fetchVideos('ids', 1, watched_ids);
+    // ホーム画面に表示するのは最大4件のみなので、先頭12件だけ取得してペイロードを抑える
+    const request_ids = watched_ids.slice(0, 12);
+    const result = await Videos.fetchVideos('ids', 1, request_ids);
     if (result) {
         watched_programs.value = result.recorded_programs.slice(0, 4);  // 最新4件のみ表示
-        total_watched_programs.value = result.total;
+        total_watched_programs.value = watched_ids.length > request_ids.length ? watched_ids.length : result.total;
     }
 };
 
@@ -199,14 +208,16 @@ const updateAllSections = async () => {
     }
 };
 
-// 自動更新を開始
-const startAutoRefresh = () => {
-    if (autoRefreshInterval.value === null) {
-        // 初回更新
-        updateAllSections();
-        // 定期更新を開始
-        autoRefreshInterval.value = window.setInterval(updateAllSections, AUTO_REFRESH_INTERVAL);
+// 自動更新を開始 (バックグラウンドタブでは定期ポーリングを一時停止する)
+const scheduleAutoRefreshTimer = () => {
+    if (autoRefreshInterval.value !== null || document.hidden) {
+        return;
     }
+    autoRefreshInterval.value = window.setInterval(() => {
+        if (!document.hidden) {
+            void updateAllSections();
+        }
+    }, AUTO_REFRESH_INTERVAL);
 };
 
 // 自動更新を停止
@@ -217,16 +228,28 @@ const stopAutoRefresh = () => {
     }
 };
 
+const onVisibilityChange = () => {
+    if (document.hidden) {
+        stopAutoRefresh();
+    } else {
+        void updateAllSections();
+        scheduleAutoRefreshTimer();
+    }
+};
+
 // 開始時に実行
-onMounted(async () => {
-    // 事前にログイン状態を同期（トークンがあればユーザー情報を取得）
+onMounted(() => {
+    // ログイン状態の同期と一覧取得を並行開始して初回表示を早める
     const userStore = useUserStore();
-    await userStore.fetchUser();
-    startAutoRefresh();
+    void userStore.fetchUser();
+    void updateAllSections();
+    scheduleAutoRefreshTimer();
+    document.addEventListener('visibilitychange', onVisibilityChange);
 });
 
 // コンポーネントのクリーンアップ
 onUnmounted(() => {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     stopAutoRefresh();
 });
 
@@ -271,13 +294,17 @@ onUnmounted(() => {
         }
     }
 
-    &__recording-programs.videos-home-container__recording-programs--loading,
+    &__loading-bar {
+        margin-bottom: 8px;
+        border-radius: 999px;
+    }
+
     &__recent-programs.videos-home-container__recent-programs--loading {
-        // ローディング中にちらつかないように
+        // ローディング中の最低限の枠だけ確保し、追いかけ再生 0 件時の大幅なレイアウト崩れを防ぐ
         :deep(.recorded-program-list__grid) {
-            height: calc(125px * 10);
+            min-height: calc(125px * 4);
             @include smartphone-vertical {
-                height: calc(100px * 10);
+                min-height: calc(100px * 4);
             }
         }
     }

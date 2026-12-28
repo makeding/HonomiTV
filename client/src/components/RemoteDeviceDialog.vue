@@ -1,8 +1,10 @@
 <template>
     <v-menu v-model="isOpen"
-        :target="remoteDeviceActivatorElement ?? undefined" location="bottom end" :close-on-content-click="false"
+        :target="menuAnchorTarget" :location="isSmartphoneVertical ? 'bottom center' : 'bottom end'"
+        :content-class="isSmartphoneVertical ? 'remote-device-menu-overlay--mobile-sheet' : undefined"
+        :close-on-content-click="false"
         :persistent="isPinned" no-click-animation
-        :offset="8" transition="fade-transition">
+        :offset="isSmartphoneVertical ? 0 : 8" transition="fade-transition">
         <v-list class="remote-device-menu" density="compact" elevation="8" bg-color="background-lighten-1">
             <div class="remote-device-menu__header">
                 <span class="remote-device-menu__title">テレビで再生</span>
@@ -208,6 +210,53 @@
                                 <Icon icon="fluent:crop-20-regular" width="15px" class="mr-1" />
                                 L字
                             </v-btn>
+                            <v-btn v-if="canToggleComment" size="x-small"
+                                :variant="isCommentEnabled ? 'tonal' : 'outlined'"
+                                :color="isCommentEnabled ? 'primary' : undefined"
+                                class="remote-device-menu__option-btn"
+                                :aria-pressed="isCommentEnabled"
+                                aria-label="実況コメントを切り替え"
+                                @click="sendControl({type: 'ToggleComment'})">
+                                <Icon icon="fluent:chat-20-regular" width="15px" class="mr-1" />
+                                実況
+                            </v-btn>
+                            <v-btn v-if="canTakeCapture" size="x-small"
+                                variant="outlined"
+                                class="remote-device-menu__option-btn"
+                                aria-label="画面をキャプチャ"
+                                @click="sendControl({type: 'TakeCapture'})">
+                                <Icon icon="fluent:camera-20-regular" width="15px" class="mr-1" />
+                                キャプチャ
+                            </v-btn>
+                            <v-btn v-if="canToggleScreenOff" size="x-small"
+                                :variant="isScreenOff ? 'tonal' : 'outlined'"
+                                :color="isScreenOff ? 'primary' : undefined"
+                                class="remote-device-menu__option-btn"
+                                :aria-pressed="isScreenOff"
+                                aria-label="画面オフを切り替え"
+                                @click="sendControl({type: 'ToggleScreenOff'})">
+                                <Icon icon="fluent:weather-moon-20-regular" width="15px" class="mr-1" />
+                                画面オフ
+                            </v-btn>
+                            <v-menu v-if="canSetSleepTimer" location="bottom center" :close-on-content-click="true">
+                                <template #activator="{ props: menuProps }">
+                                    <v-btn v-bind="menuProps" size="x-small"
+                                        :variant="isSleepTimerActive ? 'tonal' : 'outlined'"
+                                        :color="isSleepTimerActive ? 'primary' : undefined"
+                                        class="remote-device-menu__option-btn"
+                                        aria-label="スリープタイマーを設定">
+                                        <Icon icon="fluent:timer-20-regular" width="15px" class="mr-1" />
+                                        {{ sleepTimerButtonLabel }}
+                                    </v-btn>
+                                </template>
+                                <v-list density="compact" bg-color="background-lighten-2" class="remote-device-menu__speed-list">
+                                    <v-list-item v-for="preset in SLEEP_TIMER_PRESETS" :key="preset.key"
+                                        :active="isSleepTimerPresetActive(preset)" color="primary"
+                                        @click="selectSleepTimer(preset)">
+                                        <v-list-item-title>{{ preset.label }}</v-list-item-title>
+                                    </v-list-item>
+                                </v-list>
+                            </v-menu>
                         </div>
                         <div v-if="selectedPlaybackState.content_type === 'JellyfinAudio'" class="remote-device-menu__playback-options">
                             <v-btn size="x-small"
@@ -220,6 +269,35 @@
                                 <Icon icon="fluent:mic-20-regular" width="15px" class="mr-1" />
                                 カラオケ
                             </v-btn>
+                            <v-btn v-if="canToggleScreenOff" size="x-small"
+                                :variant="isScreenOff ? 'tonal' : 'outlined'"
+                                :color="isScreenOff ? 'primary' : undefined"
+                                class="remote-device-menu__option-btn"
+                                :aria-pressed="isScreenOff"
+                                aria-label="画面オフを切り替え"
+                                @click="sendControl({type: 'ToggleScreenOff'})">
+                                <Icon icon="fluent:weather-moon-20-regular" width="15px" class="mr-1" />
+                                画面オフ
+                            </v-btn>
+                            <v-menu v-if="canSetSleepTimer" location="bottom center" :close-on-content-click="true">
+                                <template #activator="{ props: menuProps }">
+                                    <v-btn v-bind="menuProps" size="x-small"
+                                        :variant="isSleepTimerActive ? 'tonal' : 'outlined'"
+                                        :color="isSleepTimerActive ? 'primary' : undefined"
+                                        class="remote-device-menu__option-btn"
+                                        aria-label="スリープタイマーを設定">
+                                        <Icon icon="fluent:timer-20-regular" width="15px" class="mr-1" />
+                                        {{ sleepTimerButtonLabel }}
+                                    </v-btn>
+                                </template>
+                                <v-list density="compact" bg-color="background-lighten-2" class="remote-device-menu__speed-list">
+                                    <v-list-item v-for="preset in SLEEP_TIMER_PRESETS" :key="preset.key"
+                                        :active="isSleepTimerPresetActive(preset)" color="primary"
+                                        @click="selectSleepTimer(preset)">
+                                        <v-list-item-title>{{ preset.label }}</v-list-item-title>
+                                    </v-list-item>
+                                </v-list>
+                            </v-menu>
                         </div>
                         <div v-if="isDataBroadcastingSectionVisible" class="remote-device-menu__data-broadcast">
                             <div class="remote-device-menu__data-broadcast-bar">
@@ -648,6 +726,7 @@ import RemoteControl, {
     type RemoteCMSkipMode,
     type RemoteCommand,
     type RemoteDataBroadcastKey,
+    type RemoteSleepTimerMode,
 } from '@/services/RemoteControl';
 import {
     remoteDeviceActivatorElement,
@@ -675,7 +754,7 @@ import {
 
 // 再生位置を補間するための更新間隔。テレビ側の State 送信は 5 秒周期なので、
 // この間隔で基点からの経過時間を足し込んで進捗バーを滑らかに進める
-const PLAYBACK_POSITION_INTERPOLATION_INTERVAL_MS = 250;
+const PLAYBACK_POSITION_INTERPOLATION_INTERVAL_MS = 500;
 // シーク要求を送ってからテレビ側が新しい位置を報告するまで、楽観的に表示を保持する上限
 const PENDING_SEEK_TIMEOUT_MS = 5000;
 // シーク先と報告された位置がこの秒数以内なら、要求が反映されたとみなして楽観的表示をやめる。
@@ -702,6 +781,22 @@ const CM_SKIP_MODE_LABELS: {mode: RemoteCMSkipMode; label: string;}[] = [
 ];
 
 const PLAYBACK_SPEED_OPTIONS = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0] as const;
+
+interface ISleepTimerPreset {
+    key: string;
+    mode: RemoteSleepTimerMode;
+    minutes?: number;
+    label: string;
+}
+
+const SLEEP_TIMER_PRESETS: ISleepTimerPreset[] = [
+    {key: 'off', mode: 'Off', label: 'オフ'},
+    {key: '15m', mode: 'Minutes', minutes: 15, label: '15分'},
+    {key: '30m', mode: 'Minutes', minutes: 30, label: '30分'},
+    {key: '60m', mode: 'Minutes', minutes: 60, label: '60分'},
+    {key: '90m', mode: 'Minutes', minutes: 90, label: '90分'},
+    {key: 'eop', mode: 'EndOfProgram', label: '番組終了時'},
+];
 
 const DATA_BROADCAST_COLOR_KEYS: {key: Extract<RemoteDataBroadcastKey, 'blue' | 'red' | 'green' | 'yellow'>; label: string;}[] = [
     {key: 'blue', label: '青'},
@@ -864,6 +959,50 @@ const canToggleLCrop = computed(() =>
     selectedPlaybackState.value.capabilities?.commands.includes('ToggleLCrop') === true &&
     selectedPlaybackState.value.content_type !== 'JellyfinAudio',
 );
+const isCommentEnabled = computed(() => selectedPlaybackState.value.is_comment_enabled === true);
+const canToggleComment = computed(() =>
+    selectedPlaybackState.value.capabilities?.commands.includes('ToggleComment') === true &&
+    (selectedPlaybackState.value.content_type === 'Live' || selectedPlaybackState.value.content_type === 'Recorded'),
+);
+const canTakeCapture = computed(() =>
+    selectedPlaybackState.value.capabilities?.commands.includes('TakeCapture') === true &&
+    (selectedPlaybackState.value.content_type === 'Live' || selectedPlaybackState.value.content_type === 'Recorded'),
+);
+const isScreenOff = computed(() => selectedPlaybackState.value.is_screen_off === true);
+const canToggleScreenOff = computed(() =>
+    selectedPlaybackState.value.capabilities?.commands.includes('ToggleScreenOff') === true &&
+    isMediaPlaybackActive.value === true,
+);
+const sleepTimerMode = computed<RemoteSleepTimerMode>(() => selectedPlaybackState.value.sleep_timer_mode ?? 'Off');
+const isSleepTimerActive = computed(() => sleepTimerMode.value !== 'Off');
+const canSetSleepTimer = computed(() =>
+    selectedPlaybackState.value.capabilities?.commands.includes('SetSleepTimer') === true,
+);
+const sleepTimerButtonLabel = computed(() => {
+    if (sleepTimerMode.value === 'EndOfProgram') return '番組終了時';
+    if (sleepTimerMode.value === 'Minutes') {
+        const remainingSeconds = selectedPlaybackState.value.sleep_timer_remaining_seconds ?? 0;
+        const minutes = Math.max(1, Math.ceil(remainingSeconds / 60));
+        return `${minutes}分`;
+    }
+    return 'スリープ';
+});
+
+function isSleepTimerPresetActive(preset: ISleepTimerPreset): boolean {
+    if (preset.mode !== sleepTimerMode.value) return false;
+    if (preset.mode !== 'Minutes') return true;
+    const remainingSeconds = selectedPlaybackState.value.sleep_timer_remaining_seconds ?? 0;
+    const remainingMinutes = Math.max(1, Math.ceil(remainingSeconds / 60));
+    return preset.minutes === remainingMinutes;
+}
+
+function selectSleepTimer(preset: ISleepTimerPreset): void {
+    if (preset.mode === 'Minutes') {
+        void sendControl({type: 'SetSleepTimer', mode: 'Minutes', minutes: preset.minutes});
+    } else {
+        void sendControl({type: 'SetSleepTimer', mode: preset.mode});
+    }
+}
 const subtitleLanguages = computed(() => selectedPlaybackState.value.subtitle_languages ?? []);
 const currentSubtitleLanguageLabel = computed(() => {
     const id = selectedPlaybackState.value.subtitle_language_id ?? 1;
@@ -1631,18 +1770,54 @@ function togglePinned(): void {
     settingsStore.settings.remote_control_menu_pinned = !isPinned.value;
 }
 
-function stopPlaybackPositionInterpolation(): void {
+const isSmartphoneVertical = ref<boolean>(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(max-width: 600px) and (orientation: portrait)').matches
+        : false,
+);
+const isDocumentHidden = ref<boolean>(typeof document !== 'undefined' ? document.hidden : false);
+let smartphoneVerticalMediaQuery: MediaQueryList | null = null;
+const onSmartphoneVerticalMediaChange = (event: MediaQueryListEvent): void => {
+    isSmartphoneVertical.value = event.matches;
+};
+const onDocumentVisibilityChange = (): void => {
+    isDocumentHidden.value = document.hidden;
+    if (!document.hidden) {
+        interpolationClock.value = window.performance.now();
+    }
+};
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    smartphoneVerticalMediaQuery = window.matchMedia('(max-width: 600px) and (orientation: portrait)');
+    smartphoneVerticalMediaQuery.addEventListener?.('change', onSmartphoneVerticalMediaChange);
+}
+if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onDocumentVisibilityChange);
+}
+
+const menuAnchorTarget = computed(() => {
+    // スマホ縦画面ではスクロールアウトする上部ヘッダーへアンカーせず、下部ボトムシート位置に固定表示する
+    if (isSmartphoneVertical.value) {
+        return undefined;
+    }
+    return remoteDeviceActivatorElement.value ?? undefined;
+});
+
+function stopPlaybackPositionInterpolation(resetState: boolean = true): void {
     if (interpolationTimer !== null) {
         window.clearInterval(interpolationTimer);
         interpolationTimer = null;
     }
-    playbackPositionAnchor.value = null;
-    pendingSeek.value = null;
-    isScrubbing.value = false;
+    if (resetState) {
+        playbackPositionAnchor.value = null;
+        pendingSeek.value = null;
+        isScrubbing.value = false;
+    }
 }
 
 function startPlaybackPositionInterpolation(): void {
-    stopPlaybackPositionInterpolation();
+    if (interpolationTimer !== null) {
+        return;
+    }
     interpolationClock.value = window.performance.now();
     interpolationTimer = window.setInterval(() => {
         interpolationClock.value = window.performance.now();
@@ -1653,6 +1828,16 @@ function startPlaybackPositionInterpolation(): void {
         }
     }, PLAYBACK_POSITION_INTERPOLATION_INTERVAL_MS);
 }
+
+const shouldRunPlaybackPositionInterpolation = computed(() => {
+    if (!isSubscriptionActive.value || isDocumentHidden.value) {
+        return false;
+    }
+    if (pendingSeek.value !== null) {
+        return true;
+    }
+    return isSeekBarAvailable.value && selectedPlaybackState.value.is_playing === true;
+});
 
 // テレビから新しい再生状態が届くたびに補間の基点を取り直す。
 watch(selectedPlaybackState, (state) => {
@@ -1712,6 +1897,10 @@ watch(() => [selectedDeviceId.value, selectedPlaybackState.value.artwork_hash, s
 });
 
 onBeforeUnmount(() => {
+    smartphoneVerticalMediaQuery?.removeEventListener?.('change', onSmartphoneVerticalMediaChange);
+    if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onDocumentVisibilityChange);
+    }
     resetCastGesture(false);
     resetTemporaryNHKHide();
     resetSourceSelection();
@@ -1724,15 +1913,23 @@ watch(selectedDeviceName, (deviceName) => {
     selectedRemoteDeviceName.value = deviceName;
 }, {immediate: true});
 
-// メニューが開いている間、または Cast ミニカード表示中のあいだ購読と進捗補間を維持する
+// メニューが開いている間、または Cast ミニカード表示中のあいだ購読を維持する
 watch(isSubscriptionActive, (active) => {
     if (active) {
         connectDeviceSubscription();
         void refreshDevices();
-        startPlaybackPositionInterpolation();
     } else {
         disconnectDeviceSubscription();
-        stopPlaybackPositionInterpolation();
+        stopPlaybackPositionInterpolation(true);
+    }
+}, {immediate: true});
+
+// 補間タイマーはシークバー再生中またはシーク反映待ち、かつタブ表示中の間だけ動かす
+watch(shouldRunPlaybackPositionInterpolation, (shouldRun) => {
+    if (shouldRun) {
+        startPlaybackPositionInterpolation();
+    } else {
+        stopPlaybackPositionInterpolation(false);
     }
 }, {immediate: true});
 
@@ -1749,7 +1946,7 @@ watch(isOpen, (visible) => {
 });
 
 watch(remoteDeviceMenuOpenRequest, () => {
-    if (remoteDeviceActivatorElement.value !== null) isOpen.value = true;
+    if (isSmartphoneVertical.value || remoteDeviceActivatorElement.value !== null) isOpen.value = true;
 });
 </script>
 
@@ -2785,6 +2982,26 @@ watch(remoteDeviceMenuOpenRequest, () => {
         height: 100%;
         background: rgb(var(--v-theme-primary));
         transition: width 0.25s linear;
+    }
+}
+</style>
+<style lang="scss">
+// スマホ縦画面ではスクロールで画面外へ出た上部ヘッダーではなく、片手で届く下部シート位置へ固定表示する
+.remote-device-menu-overlay--mobile-sheet {
+    position: fixed !important;
+    top: auto !important;
+    left: 10px !important;
+    right: 10px !important;
+    bottom: calc(56px + env(safe-area-inset-bottom) + 10px) !important;
+    width: calc(100vw - 20px) !important;
+    max-width: 420px !important;
+    margin: 0 auto !important;
+    transform: none !important;
+
+    .remote-device-menu {
+        width: 100% !important;
+        max-height: min(76dvh, 620px) !important;
+        border-radius: 16px !important;
     }
 }
 </style>

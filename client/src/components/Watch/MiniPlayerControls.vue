@@ -202,14 +202,42 @@ const progressPercent = computed(() => {
     return Math.min(100, Math.max(0, ratio));
 });
 
+const clearHideTimer = () => {
+    if (hide_timer_id !== null) {
+        window.clearTimeout(hide_timer_id);
+        hide_timer_id = null;
+    }
+};
+
+const scheduleControlsAutoHide = () => {
+    clearHideTimer();
+    hide_timer_id = window.setTimeout(() => {
+        is_controls_visible.value = false;
+        hide_timer_id = null;
+    }, 3000);
+};
+
+const keepControlsVisibleOnTouch = () => {
+    if (Utils.isTouchDevice() && is_controls_visible.value) {
+        scheduleControlsAutoHide();
+    }
+};
+
 const onBackdropClick = () => {
-    // タッチデバイスでは1回目のタップで操作オーバーレイを出し、表示中の再タップで拡大する
-    if (Utils.isTouchDevice() && is_controls_visible.value === false && playerStore.is_video_paused === false) {
-        is_controls_visible.value = true;
-        if (hide_timer_id !== null) window.clearTimeout(hide_timer_id);
-        hide_timer_id = window.setTimeout(() => {
+    // タッチデバイスでは上スワイプジェスチャーや拡大ボタンでフル画面へ復元するため、
+    // 映像領域のタップは操作オーバーレイの表示/非表示トグルのみに留める
+    if (Utils.isTouchDevice()) {
+        if (playerStore.is_video_paused) {
+            clearHideTimer();
+            return;
+        }
+        if (is_controls_visible.value) {
+            clearHideTimer();
             is_controls_visible.value = false;
-        }, 3000);
+        } else {
+            is_controls_visible.value = true;
+            scheduleControlsAutoHide();
+        }
         return;
     }
     void expand();
@@ -217,10 +245,22 @@ const onBackdropClick = () => {
 
 const expand = () => playbackSession.expand();
 const close = () => playbackSession.stop();
-const togglePlayPause = () => playbackSession.togglePlayPause();
-const toggleMute = () => playbackSession.toggleMute();
-const seekRelative = (seconds: number) => playbackSession.seekRelative(seconds);
-const syncLive = () => playbackSession.syncLive();
+const togglePlayPause = () => {
+    keepControlsVisibleOnTouch();
+    playbackSession.togglePlayPause();
+};
+const toggleMute = () => {
+    keepControlsVisibleOnTouch();
+    playbackSession.toggleMute();
+};
+const seekRelative = (seconds: number) => {
+    keepControlsVisibleOnTouch();
+    playbackSession.seekRelative(seconds);
+};
+const syncLive = () => {
+    keepControlsVisibleOnTouch();
+    playbackSession.syncLive();
+};
 
 const castButtonLabel = computed(() => {
     if (settingsStore.settings.selected_remote_device_id !== null) {
@@ -232,6 +272,7 @@ const castButtonLabel = computed(() => {
 });
 
 const castToDevice = () => {
+    keepControlsVisibleOnTouch();
     const device_id = settingsStore.settings.selected_remote_device_id;
     if (device_id !== null) {
         void handoffCurrentPlaybackToDevice(device_id, route, router);
@@ -241,6 +282,7 @@ const castToDevice = () => {
 };
 
 const switchChannel = (direction: 'previous' | 'next') => {
+    keepControlsVisibleOnTouch();
     const reversed = settingsStore.settings.tv_channel_up_down_buttons_reverse;
     const target_channel = direction === 'previous'
         ? (reversed ? channelsStore.channel.next : channelsStore.channel.previous)
@@ -279,6 +321,17 @@ const switchChannel = (direction: 'previous' | 'next') => {
     &:focus-within,
     &--visible {
         opacity: 1;
+    }
+
+    // タッチデバイスで操作オーバーレイが非表示の間は、見えないボタンへの誤タップを防ぐ
+    @media (hover: none), (pointer: coarse) {
+        &:not(.mini-player-controls--visible):not(:focus-within) {
+            .mini-player-controls__top,
+            .mini-player-controls__center,
+            .mini-player-controls__bottom {
+                pointer-events: none;
+            }
+        }
     }
 
     &__top,
@@ -336,6 +389,21 @@ const switchChannel = (direction: 'previous' | 'next') => {
         &--accent {
             color: rgb(var(--v-theme-primary));
         }
+
+        @media (pointer: coarse) {
+            width: 38px;
+            height: 38px;
+
+            &--medium {
+                width: 40px;
+                height: 40px;
+            }
+
+            &--primary {
+                width: 46px;
+                height: 46px;
+            }
+        }
     }
 
     &__live-pill {
@@ -353,6 +421,11 @@ const switchChannel = (direction: 'previous' | 'next') => {
         letter-spacing: 0.04em;
         cursor: pointer;
         transition: background-color 0.15s ease;
+
+        @media (pointer: coarse) {
+            height: 28px;
+            padding: 0 10px;
+        }
 
         &:hover {
             background: rgba(18, 16, 20, 0.92);

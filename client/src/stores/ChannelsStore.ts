@@ -4,11 +4,16 @@ import { defineStore } from 'pinia';
 import Channels, { ChannelType, ChannelTypePretty, ILiveChannelsList, ILiveChannel, ILiveChannelDefault } from '@/services/Channels';
 import { IProgram, IProgramDefault } from '@/services/Programs';
 import useSettingsStore from '@/stores/SettingsStore';
-import Utils from '@/utils';
+import Utils, { dayjs } from '@/utils';
 
 const CHANNEL_TYPES: ChannelType[] = ['GR', 'BS', 'CS', 'CATV', 'SKY', 'BS4K', 'IPTV'];
 let broadcast_update_promise: Promise<void> | null = null;
 let iptv_update_promise: Promise<void> | null = null;
+// TV ホーム画面とライブ視聴セッションが重複して 30 秒ポーリングしないように参照カウントで共有する
+let auto_refresh_subscriber_count = 0;
+let auto_refresh_align_timeout_id: number | null = null;
+let auto_refresh_interval_id: number | null = null;
+let auto_refresh_visibility_listener: (() => void) | null = null;
 
 
 /**
@@ -505,6 +510,84 @@ const useChannelsStore = defineStore('channels', {
                 await iptv_update_promise;
             } finally {
                 iptv_update_promise = null;
+            }
+        },
+
+        /**
+         * チャンネル情報の 30 秒周期更新を購読開始する (参照カウント管理・バックグラウンドタブ時は一時停止)
+         */
+        acquireAutoRefresh(): void {
+            auto_refresh_subscriber_count += 1;
+            if (auto_refresh_subscriber_count > 1) {
+                return;
+            }
+
+            const clearTimers = () => {
+                if (auto_refresh_align_timeout_id !== null) {
+                    window.clearTimeout(auto_refresh_align_timeout_id);
+                    auto_refresh_align_timeout_id = null;
+                }
+                if (auto_refresh_interval_id !== null) {
+                    window.clearInterval(auto_refresh_interval_id);
+                    auto_refresh_interval_id = null;
+                }
+            };
+
+            const scheduleTimers = () => {
+                clearTimers();
+                if (auto_refresh_subscriber_count <= 0 || document.hidden) {
+                    return;
+                }
+                // 00 秒境界に合わせて初回更新し、以降は 30 秒おきに更新する
+                const residue_second = 60 - dayjs().second();
+                auto_refresh_align_timeout_id = window.setTimeout(() => {
+                    auto_refresh_align_timeout_id = null;
+                    if (auto_refresh_subscriber_count <= 0 || document.hidden) {
+                        return;
+                    }
+                    void this.update(true);
+                    auto_refresh_interval_id = window.setInterval(() => {
+                        if (auto_refresh_subscriber_count > 0 && !document.hidden) {
+                            void this.update(true);
+                        }
+                    }, 30 * 1000);
+                }, residue_second * 1000);
+            };
+
+            auto_refresh_visibility_listener = () => {
+                if (document.hidden) {
+                    clearTimers();
+                } else if (auto_refresh_subscriber_count > 0) {
+                    void this.update(true);
+                    scheduleTimers();
+                }
+            };
+            document.addEventListener('visibilitychange', auto_refresh_visibility_listener);
+            scheduleTimers();
+        },
+
+        /**
+         * チャンネル情報の 30 秒周期更新の購読を解除する
+         */
+        releaseAutoRefresh(): void {
+            if (auto_refresh_subscriber_count <= 0) {
+                return;
+            }
+            auto_refresh_subscriber_count -= 1;
+            if (auto_refresh_subscriber_count > 0) {
+                return;
+            }
+            if (auto_refresh_align_timeout_id !== null) {
+                window.clearTimeout(auto_refresh_align_timeout_id);
+                auto_refresh_align_timeout_id = null;
+            }
+            if (auto_refresh_interval_id !== null) {
+                window.clearInterval(auto_refresh_interval_id);
+                auto_refresh_interval_id = null;
+            }
+            if (auto_refresh_visibility_listener !== null) {
+                document.removeEventListener('visibilitychange', auto_refresh_visibility_listener);
+                auto_refresh_visibility_listener = null;
             }
         }
     }

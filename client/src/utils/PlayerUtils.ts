@@ -135,14 +135,22 @@ export class PlayerUtils {
     }
 
 
+    private static hevc_video_supported_cache: boolean | null = null;
+    private static hevc_10bit_video_supported_promise: Promise<boolean> | null = null;
+
+
     /**
      * 現在のブラウザで H.265 / HEVC 映像が再生できるかどうかを取得する
      * ref: https://github.com/StaZhu/enable-chromium-hevc-hardware-decoding#mediacapabilities
      * @returns 再生できるなら true、できないなら false
      */
     static isHEVCVideoSupported(): boolean {
-        // hvc1.1.6.L123.B0 の部分は呪文 (HEVC であることと、そのプロファイルを示す値らしい)
-        return document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L123.B0"') === 'probably';
+        if (PlayerUtils.hevc_video_supported_cache === null) {
+            // hvc1.1.6.L123.B0 の部分は呪文 (HEVC であることと、そのプロファイルを示す値らしい)
+            PlayerUtils.hevc_video_supported_cache =
+                document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L123.B0"') === 'probably';
+        }
+        return PlayerUtils.hevc_video_supported_cache;
     }
 
 
@@ -150,7 +158,16 @@ export class PlayerUtils {
      * 現在のブラウザで H.265 / HEVC Main10 映像が再生できるかどうかを取得する
      * @returns 再生できるなら true、できないなら false
      */
-    static async isHEVC10bitVideoSupported(): Promise<boolean> {
+    static isHEVC10bitVideoSupported(): Promise<boolean> {
+        if (PlayerUtils.hevc_10bit_video_supported_promise !== null) {
+            return PlayerUtils.hevc_10bit_video_supported_promise;
+        }
+        PlayerUtils.hevc_10bit_video_supported_promise = PlayerUtils.detectHEVC10bitVideoSupported();
+        return PlayerUtils.hevc_10bit_video_supported_promise;
+    }
+
+
+    private static async detectHEVC10bitVideoSupported(): Promise<boolean> {
         // 本来の Main10 プロファイルは hvc1.2.4.L123.B0 らしいが、mpegts.js の MIME 文字列生成ロジックに合わせてこれで検証している
         const video_content_type = 'video/mp4; codecs="hvc1.2.1.L123.B0"';
         const audio_content_type = 'audio/mp4; codecs="mp4a.40.2"';

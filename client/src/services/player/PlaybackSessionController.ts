@@ -9,7 +9,7 @@ import Videos from '@/services/Videos';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore, { type PlaybackTarget, type PlayerPresentation } from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
-import Utils, { dayjs } from '@/utils';
+import Utils from '@/utils';
 
 
 const RECORDING_METADATA_REFRESH_INTERVAL = 30 * 1000;
@@ -115,7 +115,8 @@ export class PlaybackSessionController {
 
     private player_controller: PlayerController | null = null;
     private player_destruction: Promise<void> = Promise.resolve();
-    private live_interval_ids: number[] = [];
+    private live_auto_refresh_acquired = false;
+    private live_zapping_timeout_id: number | null = null;
     private recording_metadata_refresh_timer: number | null = null;
     private playback_generation = 0;
     private router: Router | null = null;
@@ -280,9 +281,13 @@ export class PlaybackSessionController {
             // 0.5 秒だけ待ってから新しい再生セッションを初期化する
             if (was_watching === true && previous_mode === 'Live' && is_zapping === true) {
                 player_store.is_zapping = false;
-                this.live_interval_ids.push(window.setTimeout(() => {
+                if (this.live_zapping_timeout_id !== null) {
+                    window.clearTimeout(this.live_zapping_timeout_id);
+                }
+                this.live_zapping_timeout_id = window.setTimeout(() => {
+                    this.live_zapping_timeout_id = null;
                     void destroy_promise.then(startLive);
-                }, 0.5 * 1000));
+                }, 0.5 * 1000);
             } else {
                 await destroy_promise;
                 if (generation !== this.playback_generation) return;
@@ -446,6 +451,18 @@ export class PlaybackSessionController {
         this.player_controller?.syncLive();
     }
 
+    public async retryCurrentTarget(): Promise<void> {
+        const player_store = usePlayerStore();
+        const target = player_store.playback_target;
+        if (target === null) {
+            return;
+        }
+        await this.openTarget(target, {
+            presentation: player_store.presentation === 'mini' ? 'mini' : 'expanded',
+            force: true,
+        });
+    }
+
     private isGenerationActive(generation: number): boolean {
         return generation === this.playback_generation && usePlayerStore().is_watching === true;
     }
@@ -466,16 +483,11 @@ export class PlaybackSessionController {
         player_store.is_loading = true;
         player_store.is_video_buffering = true;
 
-        // 00 秒までの残り秒数を取得し、00 秒境界に合わせて 30 秒おきにチャンネル情報を更新する
-        const residue_second = 60 - dayjs().second();
-        this.live_interval_ids.push(window.setTimeout(() => {
-            if (generation !== this.playback_generation) return;
-            void channels_store.update(true);
-            this.live_interval_ids.push(window.setInterval(() => {
-                if (generation !== this.playback_generation) return;
-                void channels_store.update(true);
-            }, 30 * 1000));
-        }, residue_second * 1000));
+        // ChannelsStore の共有 30 秒ポーラーを購読して TV ホーム画面との二重ポーリングを防ぐ
+        if (this.live_auto_refresh_acquired === false) {
+            channels_store.acquireAutoRefresh();
+            this.live_auto_refresh_acquired = true;
+        }
 
         await channels_store.update(force, channel_id.startsWith('jellyfin-') ? 'Jellyfin' : 'Broadcast');
         if (!this.isGenerationActive(generation) || channels_store.display_channel_id !== channel_id) {
@@ -526,6 +538,7 @@ export class PlaybackSessionController {
         await nextTick();
         if (!this.isGenerationActive(generation)) return;
 
+        player_store.video_load_error = null;
         let offline_video = target.source === 'offline' ? await OfflineVideos.getVideo(video_id) : null;
         let recorded_program = offline_video?.program ?? null;
         if (recorded_program === null) {
@@ -536,6 +549,9 @@ export class PlaybackSessionController {
                 recorded_program = offline_video?.program ?? null;
                 if (recorded_program === null) {
                     console.warn('[PlaybackSessionController] Failed to fetch recorded program. Keep current route.', error);
+                    player_store.is_loading = false;
+                    player_store.is_video_buffering = false;
+                    player_store.video_load_error = '録画番組の情報を取得できませんでした。通信状況やサーバーの状態を確認してから、もう一度お試しください。 [VIDEO_FETCH_FAILED]';
                     return;
                 }
             }
@@ -610,10 +626,14 @@ export class PlaybackSessionController {
     }
 
     private clearTimers(): void {
-        for (const interval_id of this.live_interval_ids) {
-            window.clearInterval(interval_id);
+        if (this.live_zapping_timeout_id !== null) {
+            window.clearTimeout(this.live_zapping_timeout_id);
+            this.live_zapping_timeout_id = null;
         }
-        this.live_interval_ids = [];
+        if (this.live_auto_refresh_acquired === true) {
+            useChannelsStore().releaseAutoRefresh();
+            this.live_auto_refresh_acquired = false;
+        }
         if (this.recording_metadata_refresh_timer !== null) {
             window.clearInterval(this.recording_metadata_refresh_timer);
             this.recording_metadata_refresh_timer = null;

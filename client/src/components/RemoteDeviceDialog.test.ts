@@ -919,4 +919,63 @@ describe('RemoteDeviceDialog', () => {
             directAct.remove();
         }
     });
+
+    it('sends ToggleComment, TakeCapture, ToggleScreenOff, and SetSleepTimer commands when supported', async () => {
+        const {wrapper, activator} = await openDialogWithDevices([
+            createDevice({
+                capabilities: {
+                    commands: [
+                        'SelectSource',
+                        'ToggleComment',
+                        'TakeCapture',
+                        'ToggleScreenOff',
+                        'SetSleepTimer',
+                    ],
+                },
+                content_type: 'Recorded',
+                title: 'テスト番組',
+                is_playing: true,
+                is_comment_enabled: true,
+                is_screen_off: false,
+                sleep_timer_mode: 'Minutes',
+                sleep_timer_remaining_seconds: 1750,
+            }),
+        ]);
+        try {
+            const commentBtn = wrapper.get('button[aria-label="実況コメントを切り替え"]');
+            expect(commentBtn.attributes('aria-pressed')).toBe('true');
+            await commentBtn.trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'ToggleComment'});
+
+            await wrapper.get('button[aria-label="画面をキャプチャ"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'TakeCapture'});
+
+            await wrapper.get('button[aria-label="画面オフを切り替え"]').trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'ToggleScreenOff'});
+
+            const sleepBtn = wrapper.get('button[aria-label="スリープタイマーを設定"]');
+            expect(sleepBtn.text()).toContain('30分');
+
+            const sleepItems = wrapper.findAll('.remote-device-menu__speed-list .v-list-item-stub');
+            const endOfProgramItem = sleepItems.find((item) => item.text().includes('番組終了時'));
+            expect(endOfProgramItem).toBeDefined();
+            await endOfProgramItem!.trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {
+                type: 'SetSleepTimer',
+                mode: 'EndOfProgram',
+            });
+
+            const fifteenMinItem = sleepItems.find((item) => item.text().includes('15分'));
+            expect(fifteenMinItem).toBeDefined();
+            await fifteenMinItem!.trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {
+                type: 'SetSleepTimer',
+                mode: 'Minutes',
+                minutes: 15,
+            });
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
 });

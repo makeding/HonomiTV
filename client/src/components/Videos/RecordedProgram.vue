@@ -139,7 +139,7 @@
         </div>
     </component>
     <!-- オフライン保存削除確認ダイアログ -->
-    <v-dialog v-model="showOfflineDeleteConfirmation" max-width="715">
+    <v-dialog v-if="showOfflineDeleteConfirmation" v-model="showOfflineDeleteConfirmation" max-width="715">
         <v-card>
             <v-card-title class="d-flex justify-center pt-6 font-weight-bold">
                 オフライン保存を削除しますか？
@@ -180,7 +180,7 @@ import RecordedProgramMenu from '@/components/Videos/RecordedProgramMenu.vue';
 import Message from '@/message';
 import OfflineVideos, { type IOfflineDownloadJob, type IOfflineVideo } from '@/services/OfflineVideos';
 import Settings from '@/services/Settings';
-import { type IRecordedProgram } from '@/services/Videos';
+import Videos, { type IRecordedProgram } from '@/services/Videos';
 import useSettingsStore from '@/stores/SettingsStore';
 import Utils, { ProgramUtils } from '@/utils';
 
@@ -272,11 +272,10 @@ watch(() => props.program, () => {
 });
 const offlineThumbnailURL = computed(() => {
     if (props.offlineVideo === null || shouldUseServerThumbnail.value === true) {
-        const baseURL = `${Utils.api_base_url}/videos/${props.program.id}/thumbnail`;
         if (props.program.recorded_video.status === 'Recording') {
-            return `${baseURL}?recording_revision=${recordingThumbnailRevision.value}`;
+            return `${Utils.api_base_url}/videos/${props.program.id}/thumbnail?recording_revision=${recordingThumbnailRevision.value}`;
         }
-        return baseURL;
+        return Videos.getThumbnailURL(props.program);
     }
     return OfflineVideos.getAssetURL(props.offlineVideo, 'thumbnail.webp');
 });

@@ -4,6 +4,13 @@
         <main>
             <Navigation />
             <div class="channels-container channels-container--home" :class="{'channels-container--loading': is_loading}">
+                <v-progress-linear
+                    v-if="is_loading"
+                    class="channels-loading-bar"
+                    color="primary"
+                    height="3"
+                    indeterminate
+                />
                 <SPHeaderBar />
                 <div class="channels-tab">
                     <div class="channels-tab__buttons" :style="{
@@ -224,11 +231,6 @@ export default defineComponent({
             is_loading: true,
 
             is_network_retrying: false,
-
-            // インターバル ID
-            // ページ遷移時に setInterval(), setTimeout() の実行を止めるのに使う
-            // setInterval(), setTimeout() の返り値を登録する
-            interval_ids: [] as number[],
         };
     },
     computed: {
@@ -264,7 +266,12 @@ export default defineComponent({
             // 現在なアクティブなタブを Swiper 側に随時反映する
             // ローディング中のみスライドアニメーションを実行せずに即座に切り替える
             this.swiper_instance?.slideTo(this.active_tab_index, this.is_loading === true ? 0 : undefined);
-        }
+        },
+        home_channels_list_with_pinned() {
+            this.$nextTick(() => {
+                this.swiper_instance?.updateAutoHeight();
+            });
+        },
     },
     // 開始時に実行
     async mounted() {
@@ -275,21 +282,8 @@ export default defineComponent({
             this.active_tab_index = 1;
         }
 
-        // 00秒までの残り秒数を取得
-        // 現在 16:01:34 なら 26 (秒) になる
-        const residue_second = 60 - dayjs().second();
-
-        // 00秒になるまで待ってから実行するタイマー
-        // 番組は基本1分単位で組まれているため、20秒や45秒など中途半端な秒数で更新してしまうと番組情報の反映が遅れてしまう
-        this.interval_ids.push(window.setTimeout(() => {
-
-            // この時点で00秒なので、チャンネル情報を更新
-            this.channelsStore.update(true);
-
-            // 以降、30秒おきにチャンネル情報を更新
-            this.interval_ids.push(window.setInterval(() => this.channelsStore.update(true), 30 * 1000));
-
-        }, residue_second * 1000));
+        // チャンネル情報の 30 秒周期更新を ChannelsStore の共有ポーラーで購読する (視聴中との重複や非表示タブでの無駄更新を防ぐ)
+        this.channelsStore.acquireAutoRefresh();
 
         // サーバー設定とチャンネル情報を更新 (初回)
         // サーバー設定の優先地域は、同一番組としてまとめた地デジ局の代表チャンネル選択に使う
@@ -309,9 +303,8 @@ export default defineComponent({
         // content-visibility: auto の指定の関係でうまく計算されないことがある Swiper の autoHeight を強制的に再計算する
         this.swiper_instance?.updateAutoHeight();
 
-        // 画面がスクロールされたときに Swiper の autoHeight を再計算する
+        // スクロール位置のみ保存する (スクロールごとの updateAutoHeight() は強制同期レイアウトになるため呼ばない)
         window.addEventListener('scroll', () => {
-            this.swiper_instance?.updateAutoHeight();
             // 現在のタブのスクロール位置を常に保存しておく
             // ただし、Swiper のアニメーション中は更新しない（意図しない位置更新を防ぐため）
             if (!this.is_swiper_transitioning) {
@@ -326,11 +319,8 @@ export default defineComponent({
     // 終了前に実行
     beforeUnmount() {
 
-        // clearInterval() ですべての setInterval(), setTimeout() の実行を止める
-        // clearInterval() と clearTimeout() は中身共通なので問題ない
-        for (const interval_id of this.interval_ids) {
-            window.clearInterval(interval_id);
-        }
+        // 共有ポーラーの購読を解除する
+        this.channelsStore.releaseAutoRefresh();
 
         // スクロールイベントを解除する
         this.scroll_abort_controller.abort();
@@ -627,19 +617,39 @@ export default defineComponent({
 .channels-container {
     display: flex;
     flex-direction: column;
+    position: relative;
     width: 100%;
     min-width: 0;  // magic!
     margin-left: 21px;
     margin-right: 21px;
-    opacity: 1;
-    transition: opacity 0.2s;
     @include smartphone-vertical {
         margin-left: 0px;
         margin-right: 0px;
     }
 
+    .channels-loading-bar {
+        position: sticky;
+        top: 65px;
+        z-index: 20;
+        @include smartphone-horizontal {
+            top: 0px;
+        }
+        @include smartphone-vertical {
+            top: 0px;
+        }
+    }
+
+    .channels-tab,
+    .channels-list {
+        opacity: 1;
+        transition: opacity 0.2s;
+    }
+
     &--loading {
-        opacity: 0;
+        .channels-tab,
+        .channels-list {
+            opacity: 0;
+        }
 
         // ローディング中はタブのハイライトのアニメーションを無効にする
         .channels-tab__highlight {
@@ -1443,8 +1453,8 @@ export default defineComponent({
     justify-content: center;
     align-items: center;
     position: fixed;
-    // iPhone X 以降の Home Indicator の高さ分を考慮
-    bottom: calc(72px + env(safe-area-inset-bottom));
+    // iPhone X 以降の Home Indicator の高さ分を考慮 (ミニプレイヤー表示時は上へ退避して遮らない)
+    bottom: calc(56px + env(safe-area-inset-bottom) + max(16px, var(--mobile-floating-player-clearance, 0px)));
     right: 20px;
     padding: 12px 16px;
     background: rgb(var(--v-theme-background-lighten-2));
@@ -1453,6 +1463,10 @@ export default defineComponent({
     user-select: none;
     cursor: pointer;
     z-index: 1005;
+    transition: bottom 0.2s ease;
+    @media (prefers-reduced-motion: reduce) {
+        transition: none;
+    }
     @include smartphone-vertical {
         display: flex;
     }

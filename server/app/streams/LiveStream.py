@@ -125,6 +125,9 @@ class LiveStream:
     # この辞書にライブストリームに関する全てのデータが格納されている
     __instances: ClassVar[dict[str, LiveStream]] = {}
 
+    # チャンネル単位のステータス・クライアント数変化をイベント通知するための待機イベント集合
+    __channel_change_events: ClassVar[dict[str, set[asyncio.Event]]] = {}
+
 
     # 必ずライブストリーム ID ごとに1つのインスタンスになるように (Singleton)
     def __new__(
@@ -185,9 +188,10 @@ class LiveStream:
             # イベントループ上の Task は弱参照で管理されるため、自然終了するまでここで強参照を保持する
             instance._detached_live_encoding_task_refs = set()
 
-            # PSI/SI データアーカイバーのインスタンス
+            # PSI/SI データアーカイバーのインスタンスと準備完了イベント
             ## LiveStreamsRouter からアクセスする必要があるためここに設置している
-            instance.psi_data_archiver = None
+            instance._psi_data_archiver = None
+            instance._psi_data_archiver_ready_event = asyncio.Event()
 
             # EDCB バックエンドのチューナーインスタンス
             ## Mirakurun バックエンドを使っている場合は None のまま
@@ -233,9 +237,65 @@ class LiveStream:
         self._stream_data_written_at: float
         self._live_encoding_task_ref: asyncio.Task[None] | None
         self._detached_live_encoding_task_refs: set[asyncio.Task[None]]
-        self.psi_data_archiver: LivePSIDataArchiver | None
+        self._psi_data_archiver: LivePSIDataArchiver | None
+        self._psi_data_archiver_ready_event: asyncio.Event
         self.tuner: EDCBTuner | None
         self._tuner_lock: asyncio.Lock
+
+
+    @property
+    def psi_data_archiver(self) -> LivePSIDataArchiver | None:
+        return self._psi_data_archiver
+
+
+    @psi_data_archiver.setter
+    def psi_data_archiver(self, value: LivePSIDataArchiver | None) -> None:
+        self._psi_data_archiver = value
+        if value is not None:
+            self._psi_data_archiver_ready_event.set()
+        else:
+            self._psi_data_archiver_ready_event.clear()
+
+
+    async def waitForPSIDataArchiver(self, timeout: float = 10.0) -> LivePSIDataArchiver | None:
+        if self._psi_data_archiver is not None:
+            return self._psi_data_archiver
+        try:
+            await asyncio.wait_for(self._psi_data_archiver_ready_event.wait(), timeout=timeout)
+        except TimeoutError:
+            pass
+        return self._psi_data_archiver
+
+
+    @classmethod
+    def _notifyChannelChange(cls, display_channel_id: str | None) -> None:
+        if not display_channel_id:
+            return
+        events = cls.__channel_change_events.get(display_channel_id)
+        if not events:
+            return
+        for event in list(events):
+            event.set()
+
+
+    def _notifySelfChannelChange(self) -> None:
+        LiveStream._notifyChannelChange(getattr(self, 'display_channel_id', None))
+
+
+    @classmethod
+    async def waitForChannelChange(cls, display_channel_id: str, timeout: float = 5.0) -> bool:
+        event = asyncio.Event()
+        waiters = cls.__channel_change_events.setdefault(display_channel_id, set())
+        waiters.add(event)
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+            return True
+        except TimeoutError:
+            return False
+        finally:
+            waiters.discard(event)
+            if len(waiters) == 0 and cls.__channel_change_events.get(display_channel_id) is waiters:
+                del cls.__channel_change_events[display_channel_id]
 
 
     @property
@@ -537,6 +597,7 @@ class LiveStream:
             client = LiveStreamClient(self, client_type)
             self._clients.append(client)
             logging.info(f'{self.log_prefix} Client Connected. Client ID: {client.client_id}')
+        LiveStream._notifyChannelChange(getattr(self, 'display_channel_id', None))
 
         # ***** アイドリングからの復帰 *****
 
@@ -563,6 +624,7 @@ class LiveStream:
         try:
             self._clients.remove(client)
             logging.info(f'{self.log_prefix} Client Disconnected. Client ID: {client.client_id}')
+            LiveStream._notifyChannelChange(getattr(self, 'display_channel_id', None))
         except ValueError:
             pass
         del client
@@ -584,7 +646,9 @@ class LiveStream:
             logging.info(f'{self.log_prefix} Client Disconnected. Client ID: {client.client_id}')
 
         # 全クライアントへの通知が完了した後で、接続クライアントのリストを空にする
-        self._clients.clear()
+        if len(self._clients) > 0:
+            self._clients.clear()
+            LiveStream._notifyChannelChange(getattr(self, 'display_channel_id', None))
 
 
     def getStatus(self) -> LiveStreamStatus:
@@ -652,6 +716,7 @@ class LiveStream:
 
         # 最終更新のタイムスタンプを更新
         self._updated_at = time.time()
+        LiveStream._notifyChannelChange(getattr(self, 'display_channel_id', None))
 
         # チューナーインスタンスが存在する場合 (= EDCB バックエンド利用時) のみ
         if self.tuner is not None:
@@ -702,6 +767,7 @@ class LiveStream:
             if client.is_waiting_stream_data is False and now - client.stream_data_read_at > timeout:
                 self._clients.remove(client)
                 logging.info(f'{self.log_prefix} Client Disconnected (Timeout). Client ID: {client.client_id}')
+                LiveStream._notifyChannelChange(getattr(self, 'display_channel_id', None))
 
                 # mpegts クライアントのみ、Queue に None を追加して接続切断を通知する
                 ## 通知しないと、ネットワークが復帰して溜まったストリームデータを読み終えた後も、Queue の読み取りを待機し続けてしまう
