@@ -74,7 +74,7 @@ class EPGStationCommonAPITest(unittest.IsolatedAsyncioTestCase):
         settings = SimpleNamespace(general=SimpleNamespace(backend='EPGStation', epgstation_url='http://epgstation.test/'))
         self.patches = [
             patch('app.routers.ReservationsRouter.Config', return_value=settings),
-            patch('app.routers.EPGStationRouter.Config', return_value=settings),
+            patch('app.utils.EPGStationRecording.Config', return_value=settings),
             patch('app.routers.ProgramsRouter.Config', return_value=settings),
             patch('app.utils.EPGStationRecording.httpx.AsyncClient', side_effect=lambda **kwargs: self.real_client(
                 transport=httpx.MockTransport(self.handleNative), **kwargs,
@@ -286,3 +286,41 @@ class EPGStationCommonAPITest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(program['event_id'], 65535)
         self.assertIsNone(program['is_free'])
         self.assertEqual(program['detail'], {'番組詳細': self.reserve['extended']})
+
+    async def test_upstream_error_redacts_urls_and_rejects_redirects_and_malformed_json(self) -> None:
+        """上流エラーの URL 秘匿、リダイレクト拒否、不正 JSON 拒否、無効バックエンド拒否を検証する。"""
+
+        from fastapi import HTTPException
+
+        from app.utils.EPGStationRecording import (
+            CreateEPGStationUpstreamError,
+            GetEPGStationBaseURL,
+            ValidateEPGStationSuccessJSON,
+        )
+
+        # URL redaction in upstream 409 error
+        conflict_error = CreateEPGStationUpstreamError(httpx.Response(
+            409,
+            json={'message': '予約の競合を解決してください: http://user:secret@epgstation.test/private'},
+        ))
+        self.assertEqual(conflict_error.status_code, 409)
+        self.assertEqual(conflict_error.detail, 'EPGSTATION_UPSTREAM_ERROR: 予約の競合を解決してください: <URL>')
+
+        # 3xx redirect rejected as 502
+        redirect_error = CreateEPGStationUpstreamError(httpx.Response(302, headers={'Location': 'http://evil.example/'}))
+        self.assertEqual(redirect_error.status_code, 502)
+        self.assertEqual(redirect_error.detail, 'EPGSTATION_UPSTREAM_REDIRECT_REJECTED: EPGStation がリダイレクト応答を返しました。')
+
+        # Malformed non-empty JSON body rejected as 502
+        with self.assertRaises(HTTPException) as ctx:
+            ValidateEPGStationSuccessJSON(httpx.Response(200, content=b'not-json'))
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertEqual(ctx.exception.detail, 'EPGSTATION_INVALID_RESPONSE: EPGStation の応答形式が不正です。')
+
+        # Non-EPGStation backend rejected as 404
+        edcb_settings = SimpleNamespace(general=SimpleNamespace(backend='EDCB', epgstation_url='http://epgstation.test/'))
+        with patch('app.utils.EPGStationRecording.Config', return_value=edcb_settings):
+            with self.assertRaises(HTTPException) as disabled_ctx:
+                GetEPGStationBaseURL()
+        self.assertEqual(disabled_ctx.exception.status_code, 404)
+        self.assertEqual(disabled_ctx.exception.detail, 'EPGSTATION_BACKEND_DISABLED: EPGStation バックエンドが有効ではありません。')

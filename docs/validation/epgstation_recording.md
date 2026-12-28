@@ -2,9 +2,8 @@
 
 ## Current scope
 
-- The server exposes the configured EPGStation API through fixed routes under `/api/recording/epgstation`. EPGStation owns reservation and rule IDs, matching, duplicate detection, scheduling, recording and encoding options.
-- The bridge covers configuration/channels, reservation listing and state changes, rule CRUD and enable/disable, schedule search/detail and current recordings. Native request and response fields are preserved; upstream failures retain their status and a sanitized reason with a stable `EPGSTATION_*` code.
-- Program resolution requires an exact network/service/channel and start/end-time match. Ambiguous matches fail explicitly rather than selecting a guessed program ID.
+- EPGStation owns reservation and rule IDs, matching, duplicate detection, scheduling, recording and encoding options.
+- All HTTP communication, URL redaction, redirect rejection, and JSON validation live in `app.utils.EPGStationRecording` alongside the common-contract adapter; the unused parallel `/api/recording/epgstation/*` pass-through router has been consolidated into `EPGStationRecording`.
 - Use the existing `/recording/reservations`, `/recording/conditions` and `/programs/search` contracts with EPGStation backend branches. The existing reservation homepage supplies upcoming, the existing list supplies all reservations and the existing detail drawer supplies recording actions. Do not add pages, routes, forms, a separate dashboard or a parallel frontend service.
 - Keep EDCB-specific preset acquisition and settings on the EDCB branch. On EPGStation, the same settings component exposes the supported enable/disable and data-broadcast settings; existing native save/encode/tag options remain owned by EPGStation and survive common-field edits. Unsupported search/rule options must produce an explicit reason rather than silently changing their meaning.
 - Preserve canonical channel/program identity, native rule options and actual recording state across the branch. Request every affected existing API entry point during verification; mocked green tests alone do not establish live-service acceptance.

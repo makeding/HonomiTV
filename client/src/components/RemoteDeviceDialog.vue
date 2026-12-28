@@ -198,6 +198,16 @@
                                     </v-list-item>
                                 </v-list>
                             </v-menu>
+                            <v-btn v-if="canToggleLCrop" size="x-small"
+                                :variant="isLCropEnabled ? 'tonal' : 'outlined'"
+                                :color="isLCropEnabled ? 'primary' : undefined"
+                                class="remote-device-menu__option-btn"
+                                :aria-pressed="isLCropEnabled"
+                                aria-label="L字クロップを切り替え"
+                                @click="sendControl({type: 'ToggleLCrop'})">
+                                <Icon icon="fluent:crop-20-regular" width="15px" class="mr-1" />
+                                L字
+                            </v-btn>
                         </div>
                         <div v-if="selectedPlaybackState.content_type === 'JellyfinAudio'" class="remote-device-menu__playback-options">
                             <v-btn size="x-small"
@@ -849,6 +859,11 @@ const audioModeLabel = computed(() =>
 );
 const isSubtitleEnabled = computed(() => selectedPlaybackState.value.is_subtitle_enabled === true);
 const isKaraokeEnabled = computed(() => selectedPlaybackState.value.is_karaoke_enabled === true);
+const isLCropEnabled = computed(() => selectedPlaybackState.value.is_l_crop_enabled === true);
+const canToggleLCrop = computed(() =>
+    selectedPlaybackState.value.capabilities?.commands.includes('ToggleLCrop') === true &&
+    selectedPlaybackState.value.content_type !== 'JellyfinAudio',
+);
 const subtitleLanguages = computed(() => selectedPlaybackState.value.subtitle_languages ?? []);
 const currentSubtitleLanguageLabel = computed(() => {
     const id = selectedPlaybackState.value.subtitle_language_id ?? 1;

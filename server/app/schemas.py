@@ -643,6 +643,9 @@ class RemoteCommandCyclePlaybackSpeed(BaseModel):
 class RemoteCommandToggleKaraoke(BaseModel):
     type: Literal['ToggleKaraoke']
 
+class RemoteCommandToggleLCrop(BaseModel):
+    type: Literal['ToggleLCrop']
+
 class RemoteCommandDataBroadcastKey(BaseModel):
     type: Literal['DataBroadcastKey']
     key: Literal['data', 'red', 'green', 'yellow', 'blue', 'up', 'down', 'left', 'right', 'enter', 'back']
@@ -653,7 +656,7 @@ RemoteCommand = Annotated[
     RemoteCommandSetCMSkipMode | RemoteCommandVolume | RemoteCommandSetVolume | RemoteCommandEnableTemporaryNHKHide | RemoteCommandSelectSource |
     RemoteCommandCycleAudioTrack | RemoteCommandToggleSubtitle | RemoteCommandCycleSubtitleLanguage |
     RemoteCommandSetPlaybackSpeed | RemoteCommandCyclePlaybackSpeed | RemoteCommandToggleKaraoke |
-    RemoteCommandDataBroadcastKey,
+    RemoteCommandToggleLCrop | RemoteCommandDataBroadcastKey,
     Field(discriminator='type'),
 ]
 

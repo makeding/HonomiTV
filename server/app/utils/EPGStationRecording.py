@@ -1,22 +1,141 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import Any, cast
 
 import ariblib.constants
 import httpx2 as httpx
-from fastapi import status
+from fastapi import HTTPException, status
 
 from app import schemas
+from app.config import Config
 from app.constants import API_REQUEST_HEADERS, JST
 from app.models.Channel import Channel
 from app.models.Program import Program
-from app.routers.EPGStationRouter import (
-    CreateEPGStationError,
-    CreateEPGStationUpstreamError,
-    GetEPGStationBaseURL,
-    ValidateEPGStationSuccessJSON,
-)
+
+
+# EPGStation が応答しないときに操作画面全体を長時間待たせないため、予約状態の同期と同じ短い上限を使う。
+EPGSTATION_API_TIMEOUT_SECONDS = 5.0
+
+
+def CreateEPGStationError(code: str, message: str, status_code: int) -> HTTPException:
+    """
+    クライアントが安定して判別できる EPGStation エラーを作成する。
+
+    Args:
+        code (str): プログラムから判別する固定エラーコード。
+        message (str): 利用者へ表示する安全なエラー理由。
+        status_code (int): HTTP 応答ステータス。
+
+    Returns:
+        HTTPException: FastAPI が JSON の detail として返す例外。
+    """
+
+    return HTTPException(status_code=status_code, detail=f'{code}: {message}')
+
+
+def ExtractSafeEPGStationErrorMessage(response: httpx.Response) -> str:
+    """
+    上流 JSON から利用者向けの理由を取り出し、URL や認証情報を除去する。
+
+    Args:
+        response (httpx.Response): EPGStation が返した失敗応答。
+
+    Returns:
+        str: URL を含まない、最大 300 文字の安全な理由。
+    """
+
+    message = 'EPGStation の操作に失敗しました。'
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        return message
+
+    if isinstance(payload, dict):
+        for key in ['message', 'detail', 'error']:
+            candidate = payload.get(key)
+            if isinstance(candidate, str) and candidate.strip() != '':
+                message = candidate.strip()
+                break
+
+    # URL 全体を伏せることで、userinfo を含む設定 URL や上流の内部ホスト名を返さない。
+    message = re.sub(r'[A-Za-z][A-Za-z0-9+.-]*://[^\s]+', '<URL>', message)
+    return message[:300]
+
+
+def CreateEPGStationUpstreamError(response: httpx.Response) -> HTTPException:
+    """
+    EPGStation の HTTP 失敗を安全な理由付きで KonomiTV の応答へ変換する。
+
+    Args:
+        response (httpx.Response): EPGStation が返した失敗応答。
+
+    Returns:
+        HTTPException: 元の 4xx / 5xx ステータスまたはリダイレクト拒否を表す例外。
+    """
+
+    if status.HTTP_300_MULTIPLE_CHOICES <= response.status_code < status.HTTP_400_BAD_REQUEST:
+        return CreateEPGStationError(
+            'EPGSTATION_UPSTREAM_REDIRECT_REJECTED',
+            'EPGStation がリダイレクト応答を返しました。',
+            status.HTTP_502_BAD_GATEWAY,
+        )
+    return CreateEPGStationError(
+        'EPGSTATION_UPSTREAM_ERROR',
+        ExtractSafeEPGStationErrorMessage(response),
+        response.status_code,
+    )
+
+
+def ValidateEPGStationSuccessJSON(response: httpx.Response) -> None:
+    """
+    成功応答が空または JSON であることを確認する。
+
+    Args:
+        response (httpx.Response): EPGStation が返した成功応答。
+
+    Returns:
+        None: 検証できた場合。
+
+    Raises:
+        HTTPException: 空でない本文を JSON として解釈できない場合。
+    """
+
+    if response.content.strip() == b'':
+        return
+    try:
+        response.json()
+    except (ValueError, TypeError) as ex:
+        raise CreateEPGStationError(
+            'EPGSTATION_INVALID_RESPONSE',
+            'EPGStation の応答形式が不正です。',
+            status.HTTP_502_BAD_GATEWAY,
+        ) from ex
+
+
+def GetEPGStationBaseURL() -> str:
+    """
+    現在設定されている EPGStation の API ベース URL を返す。
+
+    Args:
+        None: 引数なし。
+
+    Returns:
+        str: 末尾のスラッシュを除いた EPGStation の URL。
+
+    Raises:
+        HTTPException: EPGStation を録画バックエンドにしていない場合。
+    """
+
+    config = Config()
+    if config.general.backend != 'EPGStation':
+        raise CreateEPGStationError(
+            'EPGSTATION_BACKEND_DISABLED',
+            'EPGStation バックエンドが有効ではありません。',
+            status.HTTP_404_NOT_FOUND,
+        )
+    return str(config.general.epgstation_url).rstrip('/')
 
 
 class EPGStationRecording:
@@ -41,7 +160,7 @@ class EPGStationRecording:
             async with httpx.AsyncClient(
                 headers = API_REQUEST_HEADERS,
                 follow_redirects = False,
-                timeout = 5.0,
+                timeout = EPGSTATION_API_TIMEOUT_SECONDS,
             ) as client:
                 response = await client.request(
                     method = method,

@@ -46,6 +46,7 @@ export type RemoteCommand =
     | {type: 'SetPlaybackSpeed'; speed: number;}
     | {type: 'CyclePlaybackSpeed';}
     | {type: 'ToggleKaraoke';}
+    | {type: 'ToggleLCrop';}
     | {type: 'DataBroadcastKey'; key: RemoteDataBroadcastKey;};
 
 export type RemoteCMSkipMode = 'Off' | 'Manual' | 'Auto';
@@ -102,6 +103,7 @@ export interface IRemotePlaybackState {
     subtitle_languages?: IRemoteSubtitleLanguage[];
     can_change_speed?: boolean;
     is_karaoke_enabled?: boolean;
+    is_l_crop_enabled?: boolean;
     is_data_broadcasting_available?: boolean;
     is_data_broadcasting_active?: boolean;
     supports_nhk_exclusion: boolean;

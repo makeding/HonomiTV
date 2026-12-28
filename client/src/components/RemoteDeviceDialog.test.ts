@@ -676,6 +676,8 @@ describe('RemoteDeviceDialog', () => {
             expect(wrapper.find('button[aria-label^="音声切替"]').exists()).toBe(false);
             expect(wrapper.find('button[aria-label="字幕を切り替え"]').exists()).toBe(false);
 
+            expect(wrapper.find('button[aria-label="カラオケモードを切り替え"]').exists()).toBe(true);
+            expect(wrapper.find('button[aria-label="L字クロップを切り替え"]').exists()).toBe(false);
             await wrapper.get('button[aria-label="カラオケモードを切り替え"]').trigger('click');
             expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'ToggleKaraoke'});
 
@@ -705,6 +707,32 @@ describe('RemoteDeviceDialog', () => {
     });
 
     it('shows Jellyfin video label and playback controls for Jellyfin VOD', async () => {
+        const { wrapper, activator } = await openDialogWithDevices([
+            createDevice({
+                content_type: 'Jellyfin',
+                title: 'テスト映画',
+                subtitle: 'Jellyfin',
+                is_playing: true,
+                can_seek: true,
+                is_l_crop_enabled: true,
+                capabilities: {
+                    commands: ['Play', 'Pause', 'Stop', 'ToggleLCrop'],
+                },
+            }),
+        ]);
+        try {
+            expect(wrapper.get('.remote-device-menu__section-title').text()).toBe('Jellyfin 動画を再生中');
+            const lCropButton = wrapper.get('button[aria-label="L字クロップを切り替え"]');
+            expect(lCropButton.attributes('aria-pressed')).toBe('true');
+            await lCropButton.trigger('click');
+            expect(RemoteControl.sendCommand).toHaveBeenCalledWith('tv-1', {type: 'ToggleLCrop'});
+        } finally {
+            wrapper.unmount();
+            activator.remove();
+        }
+    });
+
+    it('shows Jellyfin video label and playback controls for Jellyfin VOD (default state)', async () => {
         const { wrapper, activator } = await openDialogWithDevices([
             createDevice({
                 content_type: 'Jellyfin',
