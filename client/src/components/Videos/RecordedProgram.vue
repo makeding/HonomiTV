@@ -886,7 +886,7 @@ const confirmDeleteOfflineVideo = async (): Promise<void> => {
         }
     }
 
-    &__mylist&__offline-pause {
+    &__mylist.recorded-program__offline-pause {
         right: 50px;
         @include tablet-vertical { right: 40px; }
     }
