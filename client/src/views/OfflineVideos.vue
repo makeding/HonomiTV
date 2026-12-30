@@ -16,7 +16,7 @@
                         :offlineVideos="videos" :offlineJobs="visibleOfflineJobs"
                         emptyIcon="fluent:cloud-off-24-regular" emptyMessage="オフライン保存した番組はありません。"
                         emptySubMessage="録画番組のメニューまたは視聴画面から保存できます。"
-                        @cancelOfflineJob="cancelJob" @dismissOfflineJob="dismissJob">
+                        @cancelOfflineJob="cancelJob" @pauseOfflineJob="pauseJob" @resumeOfflineJob="resumeJob" @dismissOfflineJob="dismissJob">
                         <template #after-header>
                             <section class="offline-videos-storage">
                                 <div class="offline-videos-storage__item">
@@ -75,7 +75,7 @@ let isRefreshing = false;
 
 const activeJobs = computed(() => jobs.value.filter(job => ['Waiting', 'Downloading', 'Finalizing'].includes(job.state)));
 const visibleOfflineJobs = computed(() => jobs.value.filter(job =>
-    ['Waiting', 'Downloading', 'Finalizing', 'Failed'].includes(job.state),
+    ['Waiting', 'Downloading', 'Finalizing', 'Failed', 'Paused'].includes(job.state),
 ));
 const savedSizeBytes = computed(() => videos.value.reduce((total, video) => total + video.size_bytes, 0));
 
@@ -203,6 +203,18 @@ const cancelJob = async (jobID: string): Promise<void> => {
     } finally {
         await refresh();
     }
+};
+
+/** 前景保存を一時停止・再開する */
+const pauseJob = async (jobID: string): Promise<void> => {
+    try { await OfflineVideos.pause(jobID); } catch (error) {
+        Message.error(error instanceof Error ? error.message : '一時停止できませんでした。');
+    } finally { await refresh(); }
+};
+const resumeJob = async (jobID: string): Promise<void> => {
+    try { await OfflineVideos.resume(jobID); } catch (error) {
+        Message.error(error instanceof Error ? error.message : '再開できませんでした。');
+    } finally { await refresh(); }
 };
 
 /** 失敗した保存ジョブを一覧から消す */

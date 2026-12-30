@@ -17,7 +17,7 @@
                     <div class="recorded-program__thumbnail-status-dot"></div>
                     追いかけ再生
                 </div>
-                <div v-else-if="isOfflineJobActive" class="recorded-program__thumbnail-status recorded-program__thumbnail-status--downloading">
+                <div v-else-if="isOfflineJobActive || isOfflineJobPaused" class="recorded-program__thumbnail-status recorded-program__thumbnail-status--downloading">
                     <Icon icon="fluent:arrow-download-16-filled" width="13px" height="13px" />
                     {{offlineDownloadStateLabel}}
                 </div>
@@ -95,7 +95,13 @@
                     </svg>
                 </template>
             </div>
-            <div v-if="forOffline && isOfflineJobActive" v-ripple class="recorded-program__mylist"
+            <button v-if="forOffline && (isOfflineJobPaused || (isOfflineJobActive && offlineDownloadJob?.background_fetch_id === null))"
+                class="recorded-program__mylist recorded-program__offline-pause" type="button"
+                :aria-label="isOfflineJobPaused ? 'オフライン保存を再開する' : 'オフライン保存を一時停止する'"
+                @click.prevent.stop="toggleOfflinePause">
+                <Icon :icon="isOfflineJobPaused ? 'fluent:play-16-filled' : 'fluent:pause-16-filled'" width="22px" height="22px" />
+            </button>
+            <div v-if="forOffline && (isOfflineJobActive || isOfflineJobPaused)" v-ripple class="recorded-program__mylist"
                 role="button" tabindex="0" aria-label="オフライン保存をキャンセルする"
                 v-ftooltip="'キャンセル'"
                 @click.prevent.stop="cancelOfflineDownload"
@@ -204,6 +210,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
     (e: 'deleted', id: number): void;
     (e: 'cancelOfflineJob', jobID: string): void;
+    (e: 'pauseOfflineJob', jobID: string): void;
+    (e: 'resumeOfflineJob', jobID: string): void;
     (e: 'dismissOfflineJob', jobID: string): void;
 }>();
 
@@ -293,12 +301,13 @@ const isOfflineJobActive = computed(() => {
 
 // 失敗した保存ジョブかどうか
 const isOfflineJobFailed = computed(() => props.offlineDownloadJob?.state === 'Failed');
+const isOfflineJobPaused = computed(() => props.offlineDownloadJob?.state === 'Paused');
 
 // 保存済みデータがなく、保存ジョブだけが存在する場合は再生リンクを無効化する
 const isOfflineInteractionBlocked = computed(() => {
     if (props.forOffline !== true) return false;
     if (props.offlineVideo !== null) return false;
-    return isOfflineJobActive.value === true || isOfflineJobFailed.value === true;
+    return isOfflineJobActive.value === true || isOfflineJobFailed.value === true || isOfflineJobPaused.value === true;
 });
 
 // オフライン保存ページのルート要素 (保存ジョブ実行中は div へ切り替える)
@@ -324,6 +333,7 @@ const offlineDownloadStateLabel = computed(() => {
         Completed: '完了',
         Failed: '失敗',
         Cancelled: 'キャンセル済み',
+        Paused: '一時停止中',
     }[props.offlineDownloadJob.state];
 });
 
@@ -407,6 +417,12 @@ watch(
 const cancelOfflineDownload = () => {
     if (props.offlineDownloadJob === null) return;
     emit('cancelOfflineJob', props.offlineDownloadJob.job_id);
+};
+
+const toggleOfflinePause = () => {
+    if (props.offlineDownloadJob === null) return;
+    if (isOfflineJobPaused.value) emit('resumeOfflineJob', props.offlineDownloadJob.job_id);
+    else emit('pauseOfflineJob', props.offlineDownloadJob.job_id);
 };
 
 // 失敗した保存ジョブを一覧から消す
@@ -868,6 +884,11 @@ const confirmDeleteOfflineVideo = async (): Promise<void> => {
             background: rgb(var(--v-theme-secondary-lighten-1));
             transition: width 0.2s ease;
         }
+    }
+
+    &__mylist&__offline-pause {
+        right: 50px;
+        @include tablet-vertical { right: 40px; }
     }
 
     &__mylist {

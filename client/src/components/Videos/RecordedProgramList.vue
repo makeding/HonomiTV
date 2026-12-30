@@ -86,6 +86,8 @@
                     :offlineDownloadJob="getOfflineDownloadJob(program.id)"
                     @deleted="handleProgramDeleted"
                     @cancelOfflineJob="jobID => $emit('cancelOfflineJob', jobID)"
+                    @pauseOfflineJob="jobID => $emit('pauseOfflineJob', jobID)"
+                    @resumeOfflineJob="jobID => $emit('resumeOfflineJob', jobID)"
                     @dismissOfflineJob="jobID => $emit('dismissOfflineJob', jobID)" />
             </div>
         </div>
@@ -166,6 +168,8 @@ defineEmits<{
     (e: 'update:sortOrder', order: SortOrder | MylistSortOrder): void;
     (e: 'more'): void;
     (e: 'cancelOfflineJob', jobID: string): void;
+    (e: 'pauseOfflineJob', jobID: string): void;
+    (e: 'resumeOfflineJob', jobID: string): void;
     (e: 'dismissOfflineJob', jobID: string): void;
 }>();
 
@@ -216,7 +220,7 @@ const handleProgramDeleted = (id: number) => {
 /** 一覧に表示する保存ジョブを取得する */
 const getOfflineDownloadJob = (videoID: number): IOfflineDownloadJob | null => {
     return props.offlineJobs?.find(job =>
-        job.video_id === videoID && ['Waiting', 'Downloading', 'Finalizing', 'Failed'].includes(job.state),
+        job.video_id === videoID && ['Waiting', 'Downloading', 'Finalizing', 'Failed', 'Paused'].includes(job.state),
     ) ?? null;
 };
 

@@ -547,10 +547,13 @@ async def VideoOfflineStreamAPI(
     recorded_program: Annotated[RecordedProgram, Depends(ValidateVideoID)],
     stream_quality: Annotated[StreamQualityWithOptions, Depends(ValidateQuality)],
     quality: Annotated[str, Path(description='映像の品質。ex: 720p-hevc-10bit-24fps')],
+    start_sequence: Annotated[int, Query(ge=0, description='保存済みセグメントの次の連番')] = 0,
+    file_hash: Annotated[str | None, Query(description='再開対象の録画ファイルのハッシュ')] = None,
 ) -> StreamingResponse:
     """
     録画番組を指定画質で先頭から順にエンコードし、オフライン保存用の単一ストリームとして返す。<br>
-    応答は `KTVODLP` のヘッダーから始まる独自バイナリ形式で、長さ付き JSON メタデータ、長さ付き MPEG-TS セグメント、終端レコードの順に格納される。
+    応答は `KTVODLP` のヘッダーから始まる独自バイナリ形式で、長さ付き JSON メタデータ、長さ付き MPEG-TS セグメント、終端レコードの順に格納される。<br>
+    再開時は `start_sequence` に保存済みの次の連番、`file_hash` に保存時の録画ファイルのハッシュを指定する。終端レコードの件数は全体のセグメント数を表す。
     """
 
     # 追いかけ再生中のファイルは終端とハッシュが変化するため、録画完了後だけ保存を許可する
@@ -563,6 +566,10 @@ async def VideoOfflineStreamAPI(
 
     # copy 品質はコンテナを HLS 向け MPEG-TS へ詰め替えるだけなので、対応する録画形式かを通常再生と同じ条件で検証する
     ValidateVideoCopyQuality(recorded_program, stream_quality)
+
+    # 再開時は録画の差し替えを検出し、別のファイルを保存済みセグメントへ継ぎ足さない
+    if start_sequence > 0 and file_hash != recorded_program.recorded_video.file_hash:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='Recorded video file hash does not match')
 
     # 待機中のリクエストは HTTP 応答を開始せず、クライアント側で Waiting と表示できる状態を維持する
     await OFFLINE_VIDEO_STREAM_SEMAPHORE.acquire()
@@ -578,6 +585,10 @@ async def VideoOfflineStreamAPI(
             stream_quality.encoding_options,
         )
         await video_stream.getVirtualPlaylist()
+
+        # 不正な再開位置はレスポンスのストリーミングを始める前に通知する
+        if start_sequence > len(video_stream.segments):
+            raise HTTPException(status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE, detail='Segment sequence is out of range')
 
         # Pydantic を通して、クライアントへ渡す JSON の型とフィールドを固定する
         metadata = OfflineVideoStreamMetadata(
@@ -623,7 +634,7 @@ async def VideoOfflineStreamAPI(
             yield metadata
 
             # VideoStream が連続生成したセグメントを順番どおり読み、各データを独立して CacheStorage へ格納できる単位にする
-            for segment in video_stream.segments:
+            for segment in video_stream.segments[start_sequence:]:
                 segment_data = await video_stream.getSegment(segment.sequence_index)
                 if segment_data is None or len(segment_data) == 0:
                     logging.error(f'[VideoOfflineStreamAPI] Offline segment generation failed. [sequence: {segment.sequence_index}]')

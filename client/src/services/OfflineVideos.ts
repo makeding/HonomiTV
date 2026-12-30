@@ -4,7 +4,7 @@ import Utils from '@/utils';
 
 
 /** オフライン保存ジョブの状態 */
-export type OfflineDownloadState = 'Waiting' | 'Downloading' | 'Finalizing' | 'Completed' | 'Failed' | 'Cancelled';
+export type OfflineDownloadState = 'Waiting' | 'Downloading' | 'Finalizing' | 'Completed' | 'Failed' | 'Cancelled' | 'Paused';
 
 /** オフライン保存済み動画 */
 export interface IOfflineVideo {
@@ -30,6 +30,9 @@ export interface IOfflineDownloadJob {
     downloaded_bytes: number;
     background_fetch_id: string | null;
     error: string | null;
+    segment_durations?: number[];
+    segment_sizes?: number[];
+    discontinuities?: number[];
 }
 
 interface IOfflineVideoStreamMetadata {
@@ -195,14 +198,14 @@ export default class OfflineVideos {
                     if (lock === null) return;
                     const latestJob = await OfflineVideoStorage.getJob(job.job_id);
                     if (latestJob === null || ['Waiting', 'Downloading', 'Finalizing'].includes(latestJob.state) === false) return;
-                    await this.markJobFailed(latestJob.job_id, 'ページが閉じられたため、オフライン保存が中断されました。');
+                    await this.pause(latestJob.job_id);
                 });
             }
         } else {
             // Web Locks 非対応環境では所有タブを識別できないため、前景保存の実行中ジョブは起動時に失敗へ倒して断片を回収する
             for (const job of jobs) {
                 if (job.background_fetch_id !== null || ['Waiting', 'Downloading', 'Finalizing'].includes(job.state) === false) continue;
-                await this.markJobFailed(job.job_id, 'ページが閉じられたため、オフライン保存が中断されました。');
+                await this.pause(job.job_id);
             }
         }
     }
@@ -469,11 +472,14 @@ export default class OfflineVideos {
         let pendingChunkOffset = 0;
         let pendingLength = 0;
         let isStreamFinished = false;
-        let sizeBytes = 0;
-        let segmentCount = 0;
+        let sizeBytes = (job.segment_sizes ?? []).reduce((sum, size) => sum + size, 0);
+        let segmentCount = (job.segment_durations ?? []).length;
+        const resumeSequence = segmentCount;
         let lastPersistedProgressBytes = job.downloaded_bytes;
         let lastPersistedProgressAt = Date.now();
-        const segmentDurations: number[] = [];
+        const segmentDurations: number[] = [...(job.segment_durations ?? [])];
+        const segmentSizes: number[] = [...(job.segment_sizes ?? [])];
+        const discontinuities: number[] = [...(job.discontinuities ?? [])];
         const cache = await OfflineVideoStorage.openCache();
         const generationBaseURL = OfflineVideoStorage.getGenerationBaseURL(job.video_id, job.generation_id);
 
@@ -569,8 +575,16 @@ export default class OfflineVideos {
                     headers: {'Content-Type': 'video/mp2t'},
                 }));
                 segmentDurations.push(durationMilliseconds / 1000);
+                segmentSizes.push(segmentLength);
+                if (sequence === resumeSequence && resumeSequence > 0) discontinuities.push(sequence);
                 segmentCount++;
                 sizeBytes += segmentLength;
+                job.segment_durations = segmentDurations.slice();
+                job.segment_sizes = segmentSizes.slice();
+                job.discontinuities = discontinuities.slice();
+                if (await OfflineVideoStorage.updateActiveJob(job) === false) {
+                    throw new Error('オフライン保存が一時停止されました。');
+                }
             }
 
             // 保存した実データだけを指す VOD プレイリストを生成し、通常再生のセッション API から完全に切り離す
@@ -585,6 +599,7 @@ export default class OfflineVideos {
             let playlist = '#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-PLAYLIST-TYPE:VOD\n';
             playlist += `#EXT-X-TARGETDURATION:${targetDuration}\n`;
             segmentDurations.forEach((duration, sequence) => {
+                if (discontinuities.includes(sequence)) playlist += '#EXT-X-DISCONTINUITY\n';
                 playlist += `#EXTINF:${duration.toFixed(3)},\nsegments/${sequence}.ts\n`;
             });
             playlist += '#EXT-X-ENDLIST\n';
@@ -622,6 +637,10 @@ export default class OfflineVideos {
                 await reader.cancel();
             } catch (cancelError) {
                 console.warn('[OfflineVideos] Failed to cancel the offline download response reader:', cancelError);
+            }
+            if (job.background_fetch_id === null) {
+                await this.pause(job.job_id);
+                throw error;
             }
             await this.markJobFailed(job.job_id, error instanceof Error ? error.message : 'オフライン保存データを処理できませんでした。');
 
@@ -938,6 +957,47 @@ export default class OfflineVideos {
             this.foregroundAbortControllers.get(job.job_id)?.abort();
         }
         await OfflineVideoStorage.deleteGeneration(job.video_id, job.generation_id);
+    }
+
+    /** 前景保存を一時停止し、確定済みのセグメントを保持する。 */
+    static async pause(jobID: string): Promise<void> {
+        const job = await OfflineVideoStorage.getJob(jobID);
+        if (job === null || job.background_fetch_id !== null) return;
+        const paused = await OfflineVideoStorage.transitionActiveJobToTerminalState(jobID, 'Paused', null);
+        if (paused === null) return;
+        this.foregroundAbortControllers.get(jobID)?.abort();
+        this.notifyChange();
+    }
+
+    /** 最後に確定したセグメントの次から前景保存を再開する。 */
+    static async resume(jobID: string): Promise<void> {
+        const release = await this.acquireForegroundLock(jobID);
+        const job = await OfflineVideoStorage.resumePausedJob(jobID);
+        if (job === null) {
+            release?.();
+            return;
+        }
+        const controller = new AbortController();
+        this.foregroundAbortControllers.set(jobID, controller);
+        void (async () => {
+            try {
+                const params = new URLSearchParams({start_sequence: String((job.segment_durations ?? []).length), file_hash: job.program.recorded_video.file_hash});
+                const response = await fetch(`${Utils.api_base_url}/streams/video/${job.video_id}/${job.quality}/offline-stream?${params}`, {signal: controller.signal});
+                if (response.status === 409 || response.status === 416) {
+                    await this.markJobFailed(jobID, '録画ファイルまたはセグメント構成が変わったため、保存し直してください。');
+                    return;
+                }
+                if (!response.ok) throw new Error(`オフライン保存 API が HTTP ${response.status} を返しました。`);
+                await this.finalizeResponse(jobID, response);
+            } catch (error) {
+                const latest = await OfflineVideoStorage.getJob(jobID);
+                if (latest !== null && ['Waiting', 'Downloading', 'Finalizing'].includes(latest.state)) await this.pause(jobID);
+                console.error('[OfflineVideos] Failed to resume offline download:', error);
+            } finally {
+                this.foregroundAbortControllers.delete(jobID);
+                release?.();
+            }
+        })();
     }
 
     /**

@@ -97,7 +97,7 @@ export default class OfflineVideoStorage {
 
         // 検査と追加を同じトランザクションへ入れ、別タブ同士の保存開始を直列化する
         if (jobs.some(existingJob => existingJob.video_id === job.video_id &&
-            ['Waiting', 'Downloading', 'Finalizing'].includes(existingJob.state))) {
+            ['Waiting', 'Downloading', 'Finalizing', 'Paused'].includes(existingJob.state))) {
             await transaction.done;
             throw new Error('この録画番組はすでにオフライン保存中です。');
         }
@@ -119,7 +119,7 @@ export default class OfflineVideoStorage {
         const latestJob = await transaction.store.get(job.job_id);
 
         // 確定済みの状態を、受信処理が保持する古い状態で上書きしない
-        if (latestJob === undefined || ['Completed', 'Failed', 'Cancelled'].includes(latestJob.state)) {
+        if (latestJob === undefined || ['Completed', 'Failed', 'Cancelled', 'Paused'].includes(latestJob.state)) {
             await transaction.done;
             return false;
         }
@@ -137,7 +137,7 @@ export default class OfflineVideoStorage {
         const latestJob = await jobStore.get(job.job_id);
 
         // キャンセルや失敗が先に確定していれば、動画エントリを作らない
-        if (latestJob === undefined || ['Completed', 'Failed', 'Cancelled'].includes(latestJob.state)) {
+        if (latestJob === undefined || ['Completed', 'Failed', 'Cancelled', 'Paused'].includes(latestJob.state)) {
             await transaction.done;
             return false;
         }
@@ -162,7 +162,7 @@ export default class OfflineVideoStorage {
     /** 実行中の保存ジョブを失敗またはキャンセルへ遷移させる */
     static async transitionActiveJobToTerminalState(
         jobID: string,
-        state: 'Failed' | 'Cancelled',
+        state: 'Failed' | 'Cancelled' | 'Paused',
         error: string | null,
     ): Promise<IOfflineDownloadJob | null> {
         const database = await this.openDatabase();
@@ -170,12 +170,30 @@ export default class OfflineVideoStorage {
         const job = await transaction.store.get(jobID);
 
         // 先に終端状態が確定していれば、後から到着した処理を無視する
-        if (job === undefined || ['Completed', 'Failed', 'Cancelled'].includes(job.state)) {
+        if (job === undefined || ['Completed', 'Failed', 'Cancelled'].includes(job.state) ||
+            (job.state === 'Paused' && state !== 'Cancelled')) {
             await transaction.done;
             return null;
         }
         job.state = state;
         job.error = error;
+        await transaction.store.put(job);
+        await transaction.done;
+        this.eventTarget.dispatchEvent(new Event('change'));
+        return job;
+    }
+
+    /** 一時停止したジョブを再開待ちへ切り替える */
+    static async resumePausedJob(jobID: string): Promise<IOfflineDownloadJob | null> {
+        const database = await this.openDatabase();
+        const transaction = database.transaction(this.JOB_STORE_NAME, 'readwrite');
+        const job = await transaction.store.get(jobID);
+        if (job === undefined || job.state !== 'Paused') {
+            await transaction.done;
+            return null;
+        }
+        job.state = 'Waiting';
+        job.error = null;
         await transaction.store.put(job);
         await transaction.done;
         this.eventTarget.dispatchEvent(new Event('change'));

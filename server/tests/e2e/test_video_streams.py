@@ -2,8 +2,10 @@
 
 
 import asyncio
+import json
 import os
 import shutil
+import struct
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
@@ -146,6 +148,52 @@ async def EnsureStreamingRecording(client: httpx.AsyncClient, recorded_folder: P
 
     # 監視で見つかり、番組情報を解析して登録されるまで待つ
     return await WaitUntil(lambda: GetRecordedProgramByPath(client, recorded_path))
+
+
+async def test_offline_stream__resumes_at_completed_segment(client: httpx.AsyncClient, recorded_folder: Path) -> None:
+    """録画の連続保存と途中からの保存で、セグメント連番と全体件数が一致する。"""
+
+    program = await EnsureStreamingRecording(client, recorded_folder)
+    url = f'/api/streams/video/{program["id"]}/copy/offline-stream'
+    file_hash = program['recorded_video']['file_hash']
+
+    def ParseStream(data: bytes) -> tuple[dict[str, Any], list[tuple[int, int]], int]:
+        assert data[:8] == b'KTVODLP\n'
+        metadata_size = struct.unpack_from('>I', data, 8)[0]
+        metadata = json.loads(data[12:12 + metadata_size])
+        offset = 12 + metadata_size
+        segments: list[tuple[int, int]] = []
+        while True:
+            sequence, value = struct.unpack_from('>II', data, offset)
+            offset += 8
+            if sequence == 0xffffffff:
+                assert offset == len(data)
+                return metadata, segments, value
+            length = struct.unpack_from('>I', data, offset)[0]
+            offset += 4
+            assert length > 0
+            assert data[offset] == 0x47
+            assert len(data[offset:offset + length]) == length
+            segments.append((sequence, value))
+            offset += length
+
+    first = await client.get(url, timeout=SEGMENT_REQUEST_TIMEOUT)
+    assert first.status_code == 200, first.text
+    metadata, segments, count = ParseStream(first.content)
+    assert metadata['file_hash'] == file_hash
+    assert len(segments) == count and count > 1
+
+    resumed = await client.get(url, params={'start_sequence': 1, 'file_hash': file_hash}, timeout=SEGMENT_REQUEST_TIMEOUT)
+    assert resumed.status_code == 200, resumed.text
+    resumed_metadata, resumed_segments, resumed_count = ParseStream(resumed.content)
+    assert resumed_metadata == metadata
+    assert resumed_segments == segments[1:]
+    assert resumed_count == count
+
+    changed = await client.get(url, params={'start_sequence': 1, 'file_hash': 'changed'})
+    assert changed.status_code == 409
+    invalid = await client.get(url, params={'start_sequence': count + 1, 'file_hash': file_hash})
+    assert invalid.status_code == 416
 
 
 def WatchSessionDiscarded(monkeypatch: pytest.MonkeyPatch, session_id: str) -> asyncio.Event:
