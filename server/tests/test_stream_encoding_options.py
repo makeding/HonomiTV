@@ -46,6 +46,18 @@ class BS4KLiveEncodingTest(unittest.IsolatedAsyncioTestCase):
         options = task.buildFFmpegOptions('1080p', 'BS4K', True, True)
         self.assertEqual(options[options.index('-vf') + 1], 'scale=1920:1080,format=yuv420p')
 
+    def test_hwenc_bs8k_uses_8k_adapt_resolution(self) -> None:
+        """BS8K チャンネルでは HWEncC に --adapt-resolution 7680x4320 を渡す。"""
+
+        task = object.__new__(LiveEncodingTask)
+        task._retry_count = 0
+        task.live_stream = Mock()
+        task.live_stream.encoding_options.is_24fps_mode_enabled = False
+        options_8k = task.buildHWEncCOptions('1080p-60fps', 'QSVEncC', 'BS4K', True, True, is_8k_channel=True)
+        self.assertEqual(options_8k[options_8k.index('--adapt-resolution') + 1], '7680x4320')
+        options_4k = task.buildHWEncCOptions('1080p-60fps', 'QSVEncC', 'BS4K', True, True, is_8k_channel=False)
+        self.assertEqual(options_4k[options_4k.index('--adapt-resolution') + 1], '3840x2160')
+
     async def test_bs_tuner_does_not_satisfy_bs4k_preflight(self) -> None:
         """BS 専用 PT3 が空いていても BS4K の空きチューナーとは報告しない。"""
 

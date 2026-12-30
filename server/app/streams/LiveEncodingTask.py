@@ -321,6 +321,7 @@ class LiveEncodingTask:
         channel_type: Literal['GR', 'BS', 'CS', 'CATV', 'SKY', 'BS4K'],
         is_fullhd_channel: bool,
         is_4k_channel: bool,
+        is_8k_channel: bool = False,
     ) -> list[str]:
         """
         QSVEncC・NVEncC・VCEEncC・rkmppenc (便宜上 HWEncC と総称) に渡すオプションを組み立てる
@@ -365,9 +366,11 @@ class LiveEncodingTask:
             options.append('--avhw')
         ## 入力途中の解像度変更に備えて、デコーダー/入力サーフェスの最大確保解像度を指定する
         ## --output-res は出力側の固定解像度であり、こちらは入力側の上限なので併用する
-        ## 4K 放送 (BS4K・ケーブル4K) は入力が 4K のため 3840×2160、それ以外のチャンネルは HD 上限の 1920×1080 とする
+        ## 8K 放送 (NHK BS8K) は 7680×4320、4K 放送 (BS4K・ケーブル4K) は 3840×2160、それ以外のチャンネルは HD 上限の 1920×1080 とする
         ## (画質プリセットの出力解像度とは独立で、入力に現れうる最大解像度を確保する必要がある)
-        if is_4k_channel is True:
+        if is_8k_channel is True:
+            options.append('--adapt-resolution 7680x4320')
+        elif is_4k_channel is True:
             options.append('--adapt-resolution 3840x2160')
         else:
             options.append('--adapt-resolution 1920x1080')
@@ -1009,6 +1012,7 @@ class LiveEncodingTask:
         ## 放送波の PSI/SI から映像の解像度を取得する手段がないので、フル HD 放送の判定と同様にネットワーク ID で決め打ちしている
         ## ケーブルテレビの高度ケーブル自主放送 (0xFFF7) には H.265 の 1080i の HD チャンネルも含まれるため、4K 放送としては扱わない
         is_4k_channel = channel.network_id in [0x000B, 0x000C, 0xFFFA]
+        is_8k_channel = channel.network_id == 0x000B and channel.service_id == 102
 
         ## ラジオチャンネルでは HW エンコードの意味がないため、FFmpeg に固定する
         if channel.is_radiochannel is True:
@@ -1103,7 +1107,14 @@ class LiveEncodingTask:
 
             # オプションを取得
             assert self.live_stream.quality != 'original'
-            encoder_options = self.buildHWEncCOptions(self.live_stream.quality, ENCODER_TYPE, channel.type, is_fullhd_channel, is_4k_channel)
+            encoder_options = self.buildHWEncCOptions(
+                self.live_stream.quality,
+                ENCODER_TYPE,
+                channel.type,
+                is_fullhd_channel,
+                is_4k_channel,
+                is_8k_channel,
+            )
             logging.info(f'{self.live_stream.log_prefix} {ENCODER_TYPE} Commands:\n{ENCODER_TYPE} {" ".join(encoder_options)}')
 
             # エンコーダープロセスを非同期で作成・実行
