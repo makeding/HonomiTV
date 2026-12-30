@@ -621,8 +621,11 @@ export default class OfflineVideos {
             };
             const isCompleted = await OfflineVideoStorage.completeJob(job, video);
             if (isCompleted === false) {
-                // 展開中にキャンセルされた場合は動画一覧へ追加せず、キャンセル後に書き込まれた断片も回収する
-                await OfflineVideoStorage.deleteGeneration(job.video_id, job.generation_id);
+                // 一時停止または再開が先に確定した場合は、保存済みセグメントを次の転送に引き継ぐ
+                const latestJob = await OfflineVideoStorage.getJob(job.job_id);
+                if (latestJob === null || ['Failed', 'Cancelled'].includes(latestJob.state)) {
+                    await OfflineVideoStorage.deleteGeneration(job.video_id, job.generation_id);
+                }
                 return;
             }
 
@@ -980,7 +983,22 @@ export default class OfflineVideos {
         const controller = new AbortController();
         this.foregroundAbortControllers.set(jobID, controller);
         void (async () => {
+            let wakeLock: WakeLockSentinel | null = null;
+            let releaseForegroundActivityProtection: (() => void) | null = null;
             try {
+                // 再開後も前景保存中の画面消灯とページ凍結を抑える
+                if ('wakeLock' in navigator) {
+                    try {
+                        wakeLock = await navigator.wakeLock.request('screen');
+                    } catch (error) {
+                        console.warn('[OfflineVideos] Failed to acquire a screen wake lock:', error);
+                    }
+                }
+                try {
+                    releaseForegroundActivityProtection = await this.acquireForegroundActivityProtection();
+                } catch (error) {
+                    console.warn('[OfflineVideos] Failed to acquire foreground activity protection:', error);
+                }
                 const params = new URLSearchParams({start_sequence: String((job.segment_durations ?? []).length), file_hash: job.program.recorded_video.file_hash});
                 const response = await fetch(`${Utils.api_base_url}/streams/video/${job.video_id}/${job.quality}/offline-stream?${params}`, {signal: controller.signal});
                 if (response.status === 409 || response.status === 416) {
@@ -994,8 +1012,14 @@ export default class OfflineVideos {
                 if (latest !== null && ['Waiting', 'Downloading', 'Finalizing'].includes(latest.state)) await this.pause(jobID);
                 console.error('[OfflineVideos] Failed to resume offline download:', error);
             } finally {
+                releaseForegroundActivityProtection?.();
                 this.foregroundAbortControllers.delete(jobID);
                 release?.();
+                try {
+                    await wakeLock?.release();
+                } catch (error) {
+                    console.warn('[OfflineVideos] Failed to release the screen wake lock:', error);
+                }
             }
         })();
     }
