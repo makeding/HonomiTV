@@ -17,6 +17,7 @@ from app import logging, schemas
 from app.constants import API_REQUEST_HEADERS
 from app.models.Channel import Channel
 from app.streams.LiveDataBroadcastingStream import LiveDataBroadcastingStream
+from app.streams.LiveRawMMTSStream import LiveRawMMTSStream
 from app.streams.LiveStream import LiveStream, LiveStreamStatus
 from app.streams.StreamEncodingOptions import (
     LiveStreamQualityWithOptions,
@@ -181,7 +182,10 @@ async def OpenMirakurunRawMMTSStream(display_channel_id: str) -> tuple[aiohttp.C
             headers = {**API_REQUEST_HEADERS, 'X-Mirakurun-Priority': '0'},
             timeout = aiohttp.ClientTimeout(total=None, connect=15, sock_connect=15),
         )
-    except (TimeoutError, aiohttp.ClientConnectorError) as ex:
+    except asyncio.CancelledError:
+        await session.close()
+        raise
+    except (TimeoutError, aiohttp.ClientError) as ex:
         await session.close()
         logging.error(
             f'[LiveStreamsRouter][OpenMirakurunRawMMTSStream] Failed to connect to Mirakurun / mirakc. '
@@ -209,48 +213,29 @@ async def OpenMirakurunRawMMTSStream(display_channel_id: str) -> tuple[aiohttp.C
     return session, response
 
 
-async def GenerateMirakurunRawMMTSStream(
-    request: Request,
-    session: aiohttp.ClientSession,
-    response: aiohttp.ClientResponse,
-) -> AsyncGenerator[bytes]:
+async def GetRawMMTSStream(
+    display_channel_id: Annotated[str, Depends(ValidateChannelID)],
+    stream_quality: Annotated[LiveStreamQualityWithOptions, Depends(ValidateQuality)],
+) -> AsyncGenerator[AsyncGenerator[bytes] | None]:
     """
-    Mirakurun から受け取った Raw MMTS を、そのまま StreamingResponse へ流す。
+    Raw MMTS の購読をレスポンス送信中だけ保持する。
 
     Args:
-        request (Request): FastAPI のリクエスト
-        session (aiohttp.ClientSession): Mirakurun への HTTP セッション
-        response (aiohttp.ClientResponse): Mirakurun からの HTTP レスポンス
+        display_channel_id (str): チャンネル ID
+        stream_quality (LiveStreamQualityWithOptions): 配信画質
 
     Yields:
-        bytes: Raw MMTS のチャンク
+        AsyncGenerator[bytes] | None: 共有 TLV ストリーム。通常画質では None
     """
 
-    try:
-        while True:
-            # リクエストがキャンセル（切断）されている場合は Mirakurun との接続も閉じる
-            if await request.is_disconnected():
-                logging.debug('[LiveStreamsRouter][GenerateMirakurunRawMMTSStream] Request is disconnected.')
-                break
+    if stream_quality.quality != 'raw-mmts':
+        yield None
+        return
 
-            try:
-                chunk = await response.content.read(512 * 1024)
-            except (aiohttp.ClientError, TimeoutError):
-                logging.warning(
-                    '[LiveStreamsRouter][GenerateMirakurunRawMMTSStream] '
-                    'Mirakurun / mirakc stream was interrupted.'
-                )
-                break
-
-            # 空のデータが返ってきたら、Mirakurun とのストリーミング接続が終了したものと判断する
-            if len(chunk) == 0:
-                break
-
-            yield chunk
-
-    finally:
-        response.close()
-        await session.close()
+    # HTTP ヘッダー送信前に上流の応答を確認し、送信中の切断でもリクエスト終了時に解放する。
+    stream = await LiveRawMMTSStream.connect(display_channel_id, OpenMirakurunRawMMTSStream)
+    async with stream.subscribe() as chunks:
+        yield chunks
 
 
 @router.get(
@@ -565,6 +550,7 @@ async def LiveMPEGTSStreamAPI(
     request: Request,
     display_channel_id: Annotated[str, Depends(ValidateChannelID)],
     stream_quality: Annotated[LiveStreamQualityWithOptions, Depends(ValidateQuality)],
+    raw_mmts_stream: Annotated[AsyncGenerator[bytes] | None, Depends(GetRawMMTSStream, scope='request')],
 ):
     """
     ライブ MPEG-TS ストリームを配信する。
@@ -577,12 +563,10 @@ async def LiveMPEGTSStreamAPI(
     """
 
     # Raw MMTS は BS4K/BS8K の TLV/MMT を変換せずブラウザへ渡す専用経路。
-    # 通常の LiveStream Queue / LiveEncodingTask の共有管線を通すと Python/ASGI の per-chunk オーバーヘッドが増えるため、
-    # Mirakurun の decode=0 ストリームをこのリクエスト専用に直接反代する。
-    if stream_quality.quality == 'raw-mmts':
-        session, response_upstream = await OpenMirakurunRawMMTSStream(display_channel_id)
+    # 通常画質のエンコーダーや視聴者別の Queue を経由せず、同じ受信データを配信する。
+    if raw_mmts_stream is not None:
         return StreamingResponse(
-            GenerateMirakurunRawMMTSStream(request, session, response_upstream),
+            raw_mmts_stream,
             media_type = 'video/mp2t',
             headers = {
                 'Cache-Control': 'no-store',
