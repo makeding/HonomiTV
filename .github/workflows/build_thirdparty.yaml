@@ -233,6 +233,108 @@ jobs:
           path: thirdparty-windows.7z
 
   # Linux 向けのサードパーティーライブラリのビルド
+  # x64 の重いビルドは独立した runner で並行して行う。
+  # 中間成果物は実行権限とシンボリックリンクを保持するため tar で受け渡す。
+  build-intel-media-stack:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      # Intel Media Stack ビルド成果物のキャッシュを復元 (x64 のみ)
+      # 同一バージョン構成であれば再ビルドを省略し、CI 時間を短縮する
+      - name: Restore Intel Media Stack Build Cache (for x64)
+        uses: actions/cache@v4
+        with:
+          path: intel-media-stack/artifact
+          key: intel-media-stack-amd64-${{ env.INTEL_GMMLIB_TAG }}-${{ env.INTEL_LIBVA_TAG }}-${{ env.INTEL_MEDIA_DRIVER_TAG }}-${{ env.INTEL_MEDIASDK_TAG }}-${{ env.INTEL_ONEVPL_GPU_TAG }}-${{ hashFiles('.github/workflows/scripts/build_intel_media_stack_standalone.sh', '.github/workflows/patches/**') }}
+      - name: Build Intel Media Stack
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+          mkdir thirdparty
+          # QSV/NV/VCEEncC 向けの共有ライブラリ配置先を作成
+          ## 最新の Linux 版 HWEncC バイナリは libav* を静的リンクしているため、
+          ## ここでは QSVEncC 向け Intel Media Stack を同梱する
+          mkdir thirdparty/Library/
+
+          # QSVEncC が依存する Intel Media Stack を Ubuntu 20.04 ベースで自前ビルドして同梱
+          ## QSVEncC 本体は再ビルドせず、Intel 系ライブラリのみを glibc 互換の同梱構成としてまとめる
+          ## libva には同梱ディレクトリ基準の相対探索へ切り替えるパッチを適用し、
+          ## 旧世代 GPU 向けの libmfxhw64.so と新世代 GPU 向けの libmfx-gen.so.1.2 を同梱して後方互換性を維持する
+          ## thirdparty/Library/ 自体を /lib/x86_64-linux-gnu 相当の配置先として扱い、
+          ## サブディレクトリとして dri/ と libmfx-gen/ のみを許容する
+          if [ ! -e intel-media-stack/artifact/Library/dri/iHD_drv_video.so ] || [ ! -e intel-media-stack/artifact/Library/libva.so.2 ] || [ ! -e intel-media-stack/artifact/Library/libmfxhw64.so.1 ] || [ ! -e intel-media-stack/artifact/Library/libmfx-gen.so.1.2 ] || [ ! -e intel-media-stack/artifact/Library/libmfx-gen/enctools.so ]; then
+            docker run --rm -i \
+              -v "$(pwd):/work" \
+              -w /work \
+              -e HOST_UID=$(id -u) \
+              -e HOST_GID=$(id -g) \
+              -e INTEL_GMMLIB_TAG=${{ env.INTEL_GMMLIB_TAG }} \
+              -e INTEL_LIBVA_TAG=${{ env.INTEL_LIBVA_TAG }} \
+              -e INTEL_MEDIA_DRIVER_TAG=${{ env.INTEL_MEDIA_DRIVER_TAG }} \
+              -e INTEL_MEDIASDK_TAG=${{ env.INTEL_MEDIASDK_TAG }} \
+              -e INTEL_ONEVPL_GPU_TAG=${{ env.INTEL_ONEVPL_GPU_TAG }} \
+              ubuntu:20.04 \
+              bash /work/.github/workflows/scripts/build_intel_media_stack_standalone.sh /work/intel-media-stack
+          else
+            echo 'Intel Media Stack build cache hit. Skip rebuilding Intel Media Stack.'
+          fi
+
+          # Intel Media Stack の成果物レイアウトを検証
+          ## 万が一 thirdparty/Library/ 以下にさらに lib/ や usr/ のような余計なネストが残っていた場合はその場で失敗させる
+          if [ -d intel-media-stack/artifact/Library/lib ] || [ -d intel-media-stack/artifact/Library/usr ]; then
+            echo 'Unexpected Intel Media Stack artifact layout. Only dri/ and libmfx-gen/ are allowed under Library/.' >&2
+            find intel-media-stack/artifact/Library -maxdepth 2 -type d | sort >&2
+            exit 1
+          fi
+
+          # Intel Media Stack の成果物を thirdparty/Library にコピー
+          mkdir -p thirdparty/Library/dri
+          mkdir -p thirdparty/Library/libmfx-gen
+          cp -a intel-media-stack/artifact/Library/. thirdparty/Library/
+          find thirdparty/Library -maxdepth 1 -name '*.so*' -not -type l -not -type d -print0 | while IFS= read -r -d '' fn; do patchelf --set-rpath '$ORIGIN:$ORIGIN/../lib:$ORIGIN/../Library' "$fn"; done
+          find thirdparty/Library/libmfx-gen -name '*.so*' -not -type l -not -type d -print0 | while IFS= read -r -d '' fn; do patchelf --set-rpath '$ORIGIN:$ORIGIN/..' "$fn"; done
+          patchelf --set-rpath '$ORIGIN:$ORIGIN/..' thirdparty/Library/dri/iHD_drv_video.so
+          find thirdparty/Library -name '*.so*' -not -type l -not -type d -exec chmod a+x {} +
+          tar cf linux-x64-intel.tar thirdparty/Library
+      - name: Upload intel
+        uses: actions/upload-artifact@v7
+        with:
+          path: linux-x64-intel.tar
+          retention-days: 1
+          if-no-files-found: error
+          archive: false
+
+  build-cm-analysis:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      # chapter_exe / logoframe / join_logo_scp と専用 FFMS2 ランタイムを構築する (x64 のみ)
+      ## 実行時依存は thirdparty/CMAnalysis 内へまとめるため、導入先で追加パッケージを要求しない。
+      ## FFMS2 は VAAPI を優先し、利用できない環境ではサーバー側が CPU デコードへフォールバックする。
+      - name: Build CM Analysis Runtime (for x64)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake ccache cmake git libbz2-dev libdrm-dev liblzma-dev libtool libva-dev \
+            meson nasm ninja-build patch patchelf pkg-config yasm zlib1g-dev
+          SOURCE_ROOT="${RUNNER_TEMP}/konomitv-cm-analysis-sources" \
+          OUTPUT_ROOT="${GITHUB_WORKSPACE}/thirdparty" \
+            bash docker/thirdparty/build-cm-analysis.sh
+          test -x thirdparty/CMAnalysis/chapter_exe
+          test -x thirdparty/CMAnalysis/ffmsindex
+          test -x thirdparty/CMAnalysis/logoframe
+          test -x thirdparty/CMAnalysis/join_logo_scp
+          test -s thirdparty/CMAnalysis/libffms2.so.3
+          python3 -m json.tool thirdparty/CMAnalysis/Runtime-Manifest.json > /dev/null
+          tar cf linux-x64-cm.tar thirdparty/CMAnalysis
+      - name: Upload cm
+        uses: actions/upload-artifact@v7
+        with:
+          path: linux-x64-cm.tar
+          retention-days: 1
+          if-no-files-found: error
+          archive: false
+
   build-linux:
     strategy:
       fail-fast: false  # 一つのビルドが失敗しても他のビルドは継続する
@@ -244,12 +346,10 @@ jobs:
             # x86_64_v2 にすると2008年以降の CPU に搭載されている SSE 命令が使える
             # ref: https://gregoryszorc.com/docs/python-build-standalone/main/running.html
             python_arch_name: x86_64_v2
-            artifact_suffix: ''
           # arm64 アーキテクチャ向けのビルド設定
           - arch: arm64
             runner: ubuntu-22.04-arm
             python_arch_name: aarch64
-            artifact_suffix: '-arm'
     runs-on: ${{ matrix.runner }}
     steps:
 
@@ -309,14 +409,6 @@ jobs:
           docker run --rm -v "$PWD/thirdparty:/thirdparty:ro" ubuntu:20.04-custom \
             /thirdparty/tlvdemux/tlvdemux.elf pipe --help 2>&1 | grep -F -- '--primary-layer-only'
 
-      # Intel Media Stack ビルド成果物のキャッシュを復元 (x64 のみ)
-      # 同一バージョン構成であれば再ビルドを省略し、CI 時間を短縮する
-      - name: Restore Intel Media Stack Build Cache (for x64)
-        if: matrix.arch == 'amd64'
-        uses: actions/cache@v4
-        with:
-          path: intel-media-stack/artifact
-          key: intel-media-stack-${{ matrix.arch }}-${{ env.INTEL_GMMLIB_TAG }}-${{ env.INTEL_LIBVA_TAG }}-${{ env.INTEL_MEDIA_DRIVER_TAG }}-${{ env.INTEL_MEDIASDK_TAG }}-${{ env.INTEL_ONEVPL_GPU_TAG }}-${{ hashFiles('.github/workflows/scripts/build_intel_media_stack_standalone.sh', '.github/workflows/patches/**') }}
 
       # tsreadex のビルド
       - name: Build tsreadex
@@ -410,50 +502,6 @@ jobs:
           chmod a+x thirdparty/FFmpeg/ffprobe.elf
           patchelf --set-rpath '$ORIGIN:$ORIGIN/../lib:$ORIGIN/../Library' thirdparty/FFmpeg/ffprobe.elf
 
-          # QSV/NV/VCEEncC 向けの共有ライブラリ配置先を作成
-          ## 最新の Linux 版 HWEncC バイナリは libav* を静的リンクしているため、
-          ## ここでは QSVEncC 向け Intel Media Stack を同梱する
-          mkdir thirdparty/Library/
-
-          # QSVEncC が依存する Intel Media Stack を Ubuntu 20.04 ベースで自前ビルドして同梱
-          ## QSVEncC 本体は再ビルドせず、Intel 系ライブラリのみを glibc 互換の同梱構成としてまとめる
-          ## libva には同梱ディレクトリ基準の相対探索へ切り替えるパッチを適用し、
-          ## 旧世代 GPU 向けの libmfxhw64.so と新世代 GPU 向けの libmfx-gen.so.1.2 を同梱して後方互換性を維持する
-          ## thirdparty/Library/ 自体を /lib/x86_64-linux-gnu 相当の配置先として扱い、
-          ## サブディレクトリとして dri/ と libmfx-gen/ のみを許容する
-          if [ ! -e intel-media-stack/artifact/Library/dri/iHD_drv_video.so ] || [ ! -e intel-media-stack/artifact/Library/libva.so.2 ] || [ ! -e intel-media-stack/artifact/Library/libmfxhw64.so.1 ] || [ ! -e intel-media-stack/artifact/Library/libmfx-gen.so.1.2 ] || [ ! -e intel-media-stack/artifact/Library/libmfx-gen/enctools.so ]; then
-            docker run --rm -i \
-              -v "$(pwd):/work" \
-              -w /work \
-              -e HOST_UID=$(id -u) \
-              -e HOST_GID=$(id -g) \
-              -e INTEL_GMMLIB_TAG=${{ env.INTEL_GMMLIB_TAG }} \
-              -e INTEL_LIBVA_TAG=${{ env.INTEL_LIBVA_TAG }} \
-              -e INTEL_MEDIA_DRIVER_TAG=${{ env.INTEL_MEDIA_DRIVER_TAG }} \
-              -e INTEL_MEDIASDK_TAG=${{ env.INTEL_MEDIASDK_TAG }} \
-              -e INTEL_ONEVPL_GPU_TAG=${{ env.INTEL_ONEVPL_GPU_TAG }} \
-              ubuntu:20.04-custom \
-              bash /work/.github/workflows/scripts/build_intel_media_stack_standalone.sh /work/intel-media-stack
-          else
-            echo 'Intel Media Stack build cache hit. Skip rebuilding Intel Media Stack.'
-          fi
-
-          # Intel Media Stack の成果物レイアウトを検証
-          ## 万が一 thirdparty/Library/ 以下にさらに lib/ や usr/ のような余計なネストが残っていた場合はその場で失敗させる
-          if [ -d intel-media-stack/artifact/Library/lib ] || [ -d intel-media-stack/artifact/Library/usr ]; then
-            echo 'Unexpected Intel Media Stack artifact layout. Only dri/ and libmfx-gen/ are allowed under Library/.' >&2
-            find intel-media-stack/artifact/Library -maxdepth 2 -type d | sort >&2
-            exit 1
-          fi
-
-          # Intel Media Stack の成果物を thirdparty/Library にコピー
-          mkdir -p thirdparty/Library/dri
-          mkdir -p thirdparty/Library/libmfx-gen
-          cp -a intel-media-stack/artifact/Library/. thirdparty/Library/
-          find thirdparty/Library -maxdepth 1 -name '*.so*' -not -type l -not -type d -print0 | while IFS= read -r -d '' fn; do patchelf --set-rpath '$ORIGIN:$ORIGIN/../lib:$ORIGIN/../Library' "$fn"; done
-          find thirdparty/Library/libmfx-gen -name '*.so*' -not -type l -not -type d -print0 | while IFS= read -r -d '' fn; do patchelf --set-rpath '$ORIGIN:$ORIGIN/..' "$fn"; done
-          patchelf --set-rpath '$ORIGIN:$ORIGIN/..' thirdparty/Library/dri/iHD_drv_video.so
-          find thirdparty/Library -name '*.so*' -not -type l -not -type d -exec chmod a+x {} +
 
           # QSVEncC のアーカイブのダウンロード
           curl -fSLO https://github.com/rigaya/QSVEnc/releases/download/${{ env.QSVENCC_VERSION }}/qsvencc_${{ env.QSVENCC_VERSION }}_amd64.deb
@@ -561,47 +609,74 @@ jobs:
           ./bin/python -m poetry --version
           ./bin/python -m poetry env use ./bin/python
 
-      # chapter_exe / logoframe / join_logo_scp と専用 FFMS2 ランタイムを構築する (x64 のみ)
-      ## 実行時依存は thirdparty/CMAnalysis 内へまとめるため、導入先で追加パッケージを要求しない。
-      ## FFMS2 は VAAPI を優先し、利用できない環境ではサーバー側が CPU デコードへフォールバックする。
-      - name: Build CM Analysis Runtime (for x64)
+      - name: Archive Linux x64 base
         if: matrix.arch == 'amd64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            autoconf automake ccache cmake git libbz2-dev libdrm-dev liblzma-dev libtool libva-dev \
-            meson nasm ninja-build patch patchelf pkg-config yasm zlib1g-dev
-          SOURCE_ROOT="${RUNNER_TEMP}/konomitv-cm-analysis-sources" \
-          OUTPUT_ROOT="${GITHUB_WORKSPACE}/thirdparty" \
-            bash docker/thirdparty/build-cm-analysis.sh
-          test -x thirdparty/CMAnalysis/chapter_exe
-          test -x thirdparty/CMAnalysis/ffmsindex
-          test -x thirdparty/CMAnalysis/logoframe
-          test -x thirdparty/CMAnalysis/join_logo_scp
-          test -s thirdparty/CMAnalysis/libffms2.so.3
-          python3 -m json.tool thirdparty/CMAnalysis/Runtime-Manifest.json > /dev/null
+        run: tar cf linux-x64-base.tar thirdparty
+      - name: Upload base
+        if: matrix.arch == 'amd64'
+        uses: actions/upload-artifact@v7
+        with:
+          path: linux-x64-base.tar
+          retention-days: 1
+          if-no-files-found: error
+          archive: false
 
       # サードパーティーライブラリを tar.xz で圧縮
       # ファイルサイズ縮減のため、圧縮をかなり強めに掛けている
       # ref: https://axelstudios.github.io/7z/#!/
       - name: Compress Thirdparty Libraries
+        if: matrix.arch == 'arm64'
         run: |
-          tar cvf thirdparty-linux${{ matrix.artifact_suffix }}.tar thirdparty
-          7z a -txz -m0=LZMA2 -mx=9 -md=128m -mfb=128 -mmt=on thirdparty-linux${{ matrix.artifact_suffix }}.tar.xz thirdparty-linux${{ matrix.artifact_suffix }}.tar
+          tar cvf thirdparty-linux-arm.tar thirdparty
+          7z a -txz -m0=LZMA2 -mx=9 -md=128m -mfb=128 -mmt=on thirdparty-linux-arm.tar.xz thirdparty-linux-arm.tar
+
+      # tar.xz で圧縮済みのサードパーティーライブラリを、Artifact 側で再圧縮せずにアップロード
+      - name: Upload Thirdparty Libraries as Artifact
+        if: matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: thirdparty-linux-arm.tar.xz
+          path: thirdparty-linux-arm.tar.xz
+          if-no-files-found: error
+          archive: false
+
+  package-linux-x64:
+    needs: [build-linux, build-intel-media-stack, build-cm-analysis]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: linux-x64-*.tar
+          merge-multiple: true
+      - name: Assemble Linux x64 libraries
+        run: |
+          for part in base intel cm; do
+            tar xf "linux-x64-$part.tar"
+          done
+          test -x thirdparty/CMAnalysis/chapter_exe
+          test -s thirdparty/Library/dri/iHD_drv_video.so
+          thirdparty/tlvdemux/tlvdemux.elf --version
+      # サードパーティーライブラリを tar.xz で圧縮
+      # ファイルサイズ縮減のため、圧縮をかなり強めに掛けている
+      # ref: https://axelstudios.github.io/7z/#!/
+      - name: Compress Thirdparty Libraries
+        run: |
+          tar cvf thirdparty-linux.tar thirdparty
+          7z a -txz -m0=LZMA2 -mx=9 -md=128m -mfb=128 -mmt=on thirdparty-linux.tar.xz thirdparty-linux.tar
 
       # tar.xz で圧縮済みのサードパーティーライブラリを、Artifact 側で再圧縮せずにアップロード
       - name: Upload Thirdparty Libraries as Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: thirdparty-linux${{ matrix.artifact_suffix }}.tar.xz
-          path: thirdparty-linux${{ matrix.artifact_suffix }}.tar.xz
+          name: thirdparty-linux.tar.xz
+          path: thirdparty-linux.tar.xz
           if-no-files-found: error
           archive: false
 
   # 3 環境の成果物が揃ってから、開発版の固定ダウンロード先を更新する。
   publish-thirdparty:
     if: github.repository == 'makeding/HonomiTV' && github.ref == 'refs/heads/h-dev'
-    needs: [build-windows, build-linux]
+    needs: [build-windows, package-linux-x64]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
