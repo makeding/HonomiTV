@@ -20,7 +20,7 @@ pkgs.stdenv.mkDerivation rec {
 
   offlineCache = pkgs.fetchYarnDeps {
     yarnLock = "${src}/yarn.lock";
-    hash = "sha256-5OQs24KjKN0hdlI0zOQThRdnBeSb1P5R0hpcUYX7/Vc=";
+    hash = "sha256-/dvP1R2062QMU2faGONSdayTF1bTDWi8jowAJCXAHmM=";
   };
   buildPhase = ''
     export HOME=$(mktemp -d)

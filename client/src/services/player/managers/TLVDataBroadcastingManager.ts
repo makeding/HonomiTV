@@ -11,6 +11,7 @@ import type {
     AribMediaPlaneUnmountReason,
     ProgramInfo,
     ReceiverMedia,
+    RuntimeEvent,
     RuntimeWindow,
 } from 'libaribhtml5';
 
@@ -95,19 +96,6 @@ type ViewerParticipationHost = AribReceiverHost & {
     setApplicationInputActive?: (active: boolean) => void;
     notifyViewerParticipationCorner?: (notification: TLVViewerParticipationNotification) => void;
     resetViewerParticipationNotifications?: () => void;
-};
-
-type ReceiverStreamEvent = {
-    source: {
-        original_network_id?: number;
-        tlv_stream_id?: number;
-        service_id?: number;
-        event_message_tag: number;
-    };
-    message_group_id: number;
-    message_id: number;
-    message_version: number;
-    private_data_byte: string;
 };
 
 interface RuntimeHostWindow extends Window {
@@ -542,6 +530,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
 
     private async beginSession(): Promise<void> {
         const generation = ++this.session_generation;
+        this.host?.clearCurrentStreamEvents();
         this.resource_revisions.clear();
         this.applications.clear();
         this.program_events.clear();
@@ -811,7 +800,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
         if (!event || event.currentNext === false || event.timeMode !== 0 || this.host === null) return;
 
         const present = this.program_events.get(0);
-        const source: ReceiverStreamEvent['source'] = {
+        const source: RuntimeEvent['source'] = {
             event_message_tag: event.eventMessageTag,
         };
         if (present !== undefined) {
@@ -820,19 +809,15 @@ class TLVDataBroadcastingManager implements PlayerManager {
             source.service_id = present.serviceId;
         }
 
-        const value: ReceiverStreamEvent = {
+        // 即時 EMT は同じ版が繰り返し放送されても demuxer からは一度だけ届く。
+        // 起動後やページ遷移後に登録されたリスナーにも、選局中の最新の値を渡す。
+        this.host.setCurrentStreamEvent({
             source,
             message_group_id: event.messageGroupId,
             message_id: event.messageId,
             message_version: event.messageVersion,
             private_data_byte: this.bytesToDomString(event.privateData),
-        };
-        // tlvdemux 0.1.2/libaribhtml5 0.1.3 以后的原生入口。旧版依赖下安全忽略，
-        // 避免把 EMT 当成 URL 或硬编码 40/5；页面注册的 listener 决定后续动作。
-        const host = this.host as AribReceiverHost & {
-            emitStreamEvent?: (stream_event: ReceiverStreamEvent) => void;
-        };
-        host.emitStreamEvent?.(value);
+        });
     };
 
     private readonly handleViewerParticipation = (

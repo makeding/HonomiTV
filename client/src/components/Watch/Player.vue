@@ -237,6 +237,8 @@ const handleSettingCoverClick = () => {
         }
 
         .dplayer-video-wrap-aspect {
+            // TLV の映像・データ放送・字幕の重なり順をこの中に閉じ、後続の実況コメントを手前に描画する。
+            isolation: isolate;
             transition: opacity 0.2s cubic-bezier(0.4, 0.38, 0.49, 0.94);
             opacity: 1;
         }
