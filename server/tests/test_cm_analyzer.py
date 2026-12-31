@@ -12,6 +12,7 @@ from typing import cast
 
 import pytest
 
+from app.constants import LIBRARY_PATH
 from app.metadata.CMAnalyzer import (
     CMAnalyzerRequest,
     GenericCMAnalyzer,
@@ -944,20 +945,34 @@ def test_analyzer_requires_precreated_private_workspace(tmp_path: Path) -> None:
     assert result.error_code == 'TemporaryStorageUnavailable'
 
 
-def test_tlv_input_forces_libaribtlv_for_probe_and_media_preparation(tmp_path: Path) -> None:
+def test_tlv_input_uses_same_demuxer_for_probe_and_media_preparation(tmp_path: Path) -> None:
     analyzer = CreateRuntime(tmp_path)
-    payload = ProbePayload(format_name='libaribtlv', codec='hevc')
+    payload = ProbePayload(format_name='mpegts', codec='hevc')
     commands: list[tuple[str, ...]] = []
     InstallSuccessfulProcesses(analyzer, payload, commands)
     request = replace(CreateRequest(tmp_path), container_format='MMT/TLV')
+    sources: list[tuple[str, ...]] = []
+
+    async def RunPipeline(
+        command: tuple[str, ...], environment: Mapping[str, str], diagnostic_log_path: Path,
+        source_command: tuple[str, ...] = (),
+    ) -> _ProcessResult:
+        if source_command:
+            sources.append(source_command)
+        return await analyzer._runProcess(command, environment)
+
+    analyzer._runProcessWithDiagnostics = RunPipeline
 
     result = asyncio.run(analyzer.analyze(request))
 
     assert result.status == 'completed'
     source_probe = next(command for command in commands if command[0] == str(analyzer.ffprobe_path))
     media_preparation = next(command for command in commands if command[0] == str(analyzer.ffmpeg_path))
-    assert source_probe[source_probe.index('-f') + 1] == 'libaribtlv'
-    assert media_preparation[media_preparation.index('-f') + 1] == 'libaribtlv'
+    assert sources == [(LIBRARY_PATH['tlvdemux'], 'pipe', '--mpegts', '--primary-layer-only', str(request.recorded_file_path))] * 2
+    assert source_probe[source_probe.index('-f') + 1] == 'mpegts'
+    assert source_probe[-1] == 'pipe:0'
+    assert media_preparation[media_preparation.index('-f') + 1] == 'mpegts'
+    assert media_preparation[media_preparation.index('-i') + 1] == 'pipe:0'
     assert media_preparation[media_preparation.index('-c:v') + 1] == 'copy'
 
 

@@ -876,15 +876,13 @@ class VideoStream:
                 )
                 return
 
-            # MMT/TLV は libaribtlv の RecordingIndex を利用する FFmpeg の input seek に開始位置の解決を任せる
-            ## FFmpeg は直前の RAP からデコードした上で -ss の指定時刻までのフレームを破棄するため、
-            ## HLS 分割側の論理タイムラインは要求されたプレイリスト時刻をそのまま起点にできる
+            # MMT/TLV は tlvdemux が直前の RAP を取得し、FFmpeg が要求位置までの差分を処理する。
             if recorded_video.container_format == 'MMT/TLV':
                 segment.source_file_position = None
                 segment.source_start_dts = round(segment.source_start_seconds * ts.HZ)
                 logging.info(
                     f'{self.log_prefix}[Segment {segment_sequence}] '
-                    f'Segment source position delegated to FFmpeg MMT/TLV seek. '
+                    f'Segment source position delegated to tlvdemux. '
                     f'[elapsed: {(time.perf_counter() - resolve_start_time) * 1000:.1f}ms]'
                 )
                 return

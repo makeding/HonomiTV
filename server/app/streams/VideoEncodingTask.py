@@ -56,9 +56,9 @@ class VideoEncodingTask:
         # このエンコードタスクが紐づく録画視聴セッションのインスタンス
         self.video_stream = video_stream
 
-        # psisimux と tsreadex とエンコーダーのプロセス
+        # ファイル入力 (psisimux / tlvdemux)、TS 前処理、エンコーダーのプロセス
         # cancel() メソッドから参照されるため、インスタンス変数として保持する
-        self._psisimux_process: asyncio.subprocess.Process | None = None
+        self._source_process: asyncio.subprocess.Process | None = None
         self._tsreadex_process: asyncio.subprocess.Process | None = None
         self._encoder_process: asyncio.subprocess.Process | None = None
 
@@ -97,7 +97,7 @@ class VideoEncodingTask:
         Args:
             quality (QUALITY_TYPES): 映像の品質
             output_ts_offset (float): 出力 TS のタイムスタンプオフセット (秒)
-            mmt_seek_seconds (float | None): MMT/TLV 入力のシーク位置 (秒)。MPEG-TS 入力では None
+            mmt_seek_seconds (float | None): MMT/TLV の RAP から要求位置までの差分秒数。通常 TS 入力では None
 
         Returns:
             list[str]: FFmpeg に渡すオプションが連なる配列
@@ -112,17 +112,8 @@ class VideoEncodingTask:
             # MPEG-2 以外のコーデックでは入力ストリームの解析時間を長めにする (その方がうまくいく)
             analyzeduration += 1000000
 
-        # MMT/TLV は libaribtlv 対応 FFmpeg に元ファイルを直接開かせ、RecordingIndex による input seek を利用する
-        ## MPEG-TS / MPEG-4 は従来どおり tsreadex が正規化した MPEG-TS を標準入力から受け取る
-        if mmt_seek_seconds is not None:
-            options.extend([
-                '-f', 'libaribtlv',
-                '-ss', str(mmt_seek_seconds),
-                '-i', self.video_stream.recorded_program.recorded_video.file_path,
-            ])
-        else:
-            # -analyzeduration をつけることで、ストリームの分析時間を短縮できる
-            options.append(f'-f mpegts -analyzeduration {analyzeduration} -i pipe:0')
+        # MMT/TLV は tlvdemux、ほかの入力は tsreadex が出力する MPEG-TS を読み込む。
+        options.append(f'-f mpegts -analyzeduration {analyzeduration} -i pipe:0')
 
         # ストリームのマッピング
         ## 音声切り替えのため、主音声・副音声両方をエンコード後の TS に含む
@@ -131,6 +122,7 @@ class VideoEncodingTask:
             # lavfi の無音 AAC を最後に加えることで、実副音声がなくても出力の第2音声を必ず確保する。
             ## 実副音声がある場合は 0:a:1 が第2音声のまま残り、無音音声は第3音声になる。
             options.append('-f lavfi -i anullsrc=channel_layout=stereo:sample_rate=48000')
+            options.append(f'-ss {mmt_seek_seconds}')
             options.append('-map 0:v:0 -map 0:a:0 -map 0:a:1? -map 1:a:0 -ignore_unknown')
         else:
             options.append('-map 0:v:0 -map 0:a:0 -map 0:a:1 -map 0:d? -ignore_unknown')
@@ -207,11 +199,7 @@ class VideoEncodingTask:
         # オプションをスペースで区切って配列にする
         result: list[str] = []
         for option in options:
-            # MMT/TLV の入力ファイル名は空白を含む可能性があるため、subprocess の1引数としてそのまま保持する
-            if mmt_seek_seconds is not None and option == self.video_stream.recorded_program.recorded_video.file_path:
-                result.append(option)
-            else:
-                result += option.split(' ')
+            result += option.split(' ')
 
         return result
 
@@ -219,27 +207,24 @@ class VideoEncodingTask:
     def buildFFmpegMMTRemuxOptions(
         self,
         mmt_seek_seconds: float,
-        mmt_input_file_path: str,
     ) -> list[str]:
         """
-        MMT/TLV 録画ファイルを HWEncC が読み込める MPEG-TS へ再多重化する
-        前段 FFmpeg のオプションを組み立てる
+        HWEncC 用に tlvdemux の MPEG-TS の音声を AAC に変換する。
 
         Args:
-            mmt_seek_seconds (float): MMT/TLV 入力のシーク位置 (秒)
-            mmt_input_file_path (str): MMT/TLV 入力ファイル
+            mmt_seek_seconds (float): RAP から要求位置までの差分秒数
 
         Returns:
-            list[str]: FFmpeg に渡すオプションが連なる配列
+            list[str]: FFmpeg の引数
         """
 
         return [
-            '-f', 'libaribtlv',
-            '-ss', str(mmt_seek_seconds),
-            '-i', mmt_input_file_path,
+            '-f', 'mpegts',
+            '-i', 'pipe:0',
             # 実副音声の有無に関係なく第2音声を確保するための無音入力
             '-f', 'lavfi',
             '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000',
+            '-ss', str(mmt_seek_seconds),
             '-map', '0:v:0',
             '-map', '0:a:0',
             '-map', '0:a:1?',
@@ -264,28 +249,23 @@ class VideoEncodingTask:
         self,
         output_ts_offset: float,
         mmt_seek_seconds: float | None = None,
-        mmt_input_file_path: str | None = None,
     ) -> list[str]:
         """
         再エンコードせず MPEG-TS を再多重化する FFmpeg オプションを組み立てる
 
         Args:
             output_ts_offset (float): 出力 TS のタイムスタンプオフセット (秒)
-            mmt_seek_seconds (float | None): MMT/TLV 入力のシーク位置 (秒)。MPEG-TS 入力では None
-            mmt_input_file_path (str | None): MMT/TLV 入力ファイル。MPEG-TS 入力では None
+            mmt_seek_seconds (float | None): MMT/TLV の RAP から要求位置までの差分秒数。通常 TS 入力では None
 
         Returns:
             list[str]: FFmpeg に渡すオプションが連なる配列
         """
 
-        # MMT/TLV は元ファイルを libaribtlv で直接開き、映像は再エンコードせず MPEG-TS へ再多重化する
-        # MMT/TLV の音声は AAC-LATM のため、HLS で扱える通常の AAC へ変換する
+        # tlvdemux が出力する HEVC はそのまま使い、AAC-LATM を HLS 用の AAC に変換する。
         if mmt_seek_seconds is not None:
-            if mmt_input_file_path is None:
-                raise ValueError('MMT/TLV input file path is required for stream copy.')
             options = [
-                '-f', 'libaribtlv',
-                '-i', mmt_input_file_path,
+                '-f', 'mpegts',
+                '-i', 'pipe:0',
                 # 実副音声の有無に関係なく第2 AAC を出力するための無音入力。
                 '-f', 'lavfi',
                 '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000',
@@ -583,10 +563,8 @@ class VideoEncodingTask:
         # --avhw だと録画マージン区間 -> 本編での解像度切り替えに対応できずクラッシュし、--avsw の場合はエラーこそ出ないがデコードがめちゃくちゃになる問題がある
         # このため苦肉の策として、メタデータ解析時に映像構成がイレギュラーな TS だと事前に検出した上で、それらの録画ファイルの再生時エンコーダーを FFmpeg に固定する
         ## FFmpeg (ソフトウェアデコード/エンコード) + tsreadex (映像 PID 固定化) の構成であれば、解像度変化のある TS も問題なくエンコードできるっぽい
-        # MMT/TLV は FFmpeg の場合は libaribtlv 入力で直接エンコードし (copy 含む)、
-        # HWEncC の場合は前段 FFmpeg で MPEG-TS へ再多重化してパイプ接続する
-        is_mmt_ffmpeg_direct = recorded_video.container_format == 'MMT/TLV' and ENCODER_TYPE == 'FFmpeg'
-        is_mmt_hwenc_remux = recorded_video.container_format == 'MMT/TLV' and ENCODER_TYPE != 'FFmpeg'
+        # FFmpeg は tlvdemux の出力を直接読み、HWEncC には FFmpeg で音声を正規化した TS を渡す。
+        is_mmt_input = recorded_video.container_format == 'MMT/TLV'
         if (
             recorded_video.container_format == 'MPEG-TS' and
             recorded_video.has_video_stream_changes is True and
@@ -702,7 +680,7 @@ class VideoEncodingTask:
         # 例外経路で未回収の raw pipe FD が残らないように、現在の反復で確保した read 側 FD を保持する
         ## 通常経路では create_subprocess_exec() の直後に close されるが、起動失敗時は finally 句まで到達しないため
         ## 最外側の finally 句で保険として回収できるようにしておく
-        psisimux_read_pipe: int | None = None
+        source_read_pipe: int | None = None
         tsreadex_read_pipe: int | None = None
 
         # エンコーダーの stderr は試行ごとに必ず読み続け、パイプ詰まりを防ぎつつ失敗時の診断ログを保持する
@@ -814,13 +792,13 @@ class VideoEncodingTask:
 
                 # 録画ファイルが MPEG-4 形式の場合、psisimux で MPEG-TS に変換し、
                 # TS ファイル入力の代わりに psisimux からの出力を tsreadex への入力として渡す
-                psisimux_read_pipe = None
+                source_read_pipe = None
                 tsreadex_read_pipe = None
                 # MPEG-TS のすべてのセグメントで PAT/PMT を確実に取得するための前処理用
                 initial_pat_pmt_data: bytes | None = None
                 tsreadex_service_id = '-1'
                 if recorded_video.container_format == 'MMT/TLV':
-                    # MMT/TLV は tsreadex を通さず、後段で FFmpeg が録画ファイルを直接開く
+                    # MMT/TLV は後段で tlvdemux を起動する。
                     pass
                 elif recorded_video.container_format == 'MPEG-4':
                     assert file is None
@@ -865,11 +843,11 @@ class VideoEncodingTask:
                     ]
 
                     # psisimux の読み込み用パイプと書き込み用パイプを作成
-                    psisimux_read_pipe, psisimux_write_pipe = os.pipe()
+                    source_read_pipe, psisimux_write_pipe = os.pipe()
 
                     # psisimux のプロセスを作成・実行
                     try:
-                        self._psisimux_process = await asyncio.subprocess.create_subprocess_exec(
+                        self._source_process = await asyncio.subprocess.create_subprocess_exec(
                             LIBRARY_PATH['psisimux'], *psisimux_options,
                             stdin = asyncio.subprocess.DEVNULL,  # 利用しない
                             stdout = psisimux_write_pipe,  # tsreadex に繋ぐ
@@ -1044,27 +1022,59 @@ class VideoEncodingTask:
                     '-',
                 ]
 
-                # MMT/TLV + FFmpeg 直結時のみ前段プロセスと接続用パイプを作らない
+                # --seek は元ファイルを開く tlvdemux に渡し、FFmpeg には RAP からの差分だけを渡す。
+                mmt_trim_seconds: float | None = None
+                if is_mmt_input:
+                    target = current_segment.source_start_seconds
+                    command = [LIBRARY_PATH['tlvdemux'], 'pipe', '--mpegts', '--primary-layer-only']
+                    if target > 0:
+                        command.extend(['--seek', str(target)])
+                    command.append(recorded_video.file_path)
+                    source_read_pipe, source_write_pipe = os.pipe()
+                    try:
+                        self._source_process = await asyncio.create_subprocess_exec(
+                            *command,
+                            stdin = asyncio.subprocess.DEVNULL,
+                            stdout = source_write_pipe,
+                            stderr = asyncio.subprocess.PIPE if target > 0 else asyncio.subprocess.DEVNULL,
+                        )
+                    finally:
+                        os.close(source_write_pipe)
+                    if self._is_cancelled:
+                        break
+                    mmt_trim_seconds = 0.0
+                    if target > 0:
+                        assert self._source_process.stderr is not None
+                        landing = await self._source_process.stderr.readline()
+                        if self._is_cancelled:
+                            break
+                        if not landing.startswith(b'start='):
+                            raise RuntimeError(f'tlvdemux seek failed: {landing.decode(errors="replace").strip()}')
+                        mmt_trim_seconds = max(0.0, target - float(landing[6:]))
+
+                # FFmpeg には tlvdemux の出力を直接渡し、HWEncC の場合だけ音声を正規化する。
                 tsreadex_write_pipe: int | None = None
-                if is_mmt_ffmpeg_direct is False:
+                if is_mmt_input and ENCODER_TYPE == 'FFmpeg':
+                    tsreadex_read_pipe = source_read_pipe
+                    source_read_pipe = None
+                else:
                     tsreadex_read_pipe, tsreadex_write_pipe = os.pipe()
 
                 try:
-                    if is_mmt_ffmpeg_direct is True:
-                        pass
-                    elif is_mmt_hwenc_remux is True:
-                        assert tsreadex_write_pipe is not None
-                        mmt_remux_options = self.buildFFmpegMMTRemuxOptions(
-                            mmt_seek_seconds = current_segment.playlist_start_seconds,
-                            mmt_input_file_path = recorded_video.file_path,
-                        )
-                        logging.info(f'{self.video_stream.log_prefix} MMT/TLV remux FFmpeg Commands:\nffmpeg {" ".join(mmt_remux_options)}')
-                        self._tsreadex_process = await asyncio.subprocess.create_subprocess_exec(
-                            LIBRARY_PATH['FFmpeg'], *mmt_remux_options,
-                            stdin = asyncio.subprocess.DEVNULL,
-                            stdout = tsreadex_write_pipe,  # HWEncC に繋ぐ
-                            stderr = asyncio.subprocess.DEVNULL,
-                        )
+                    if is_mmt_input:
+                        if ENCODER_TYPE != 'FFmpeg':
+                            assert source_read_pipe is not None and tsreadex_write_pipe is not None
+                            assert mmt_trim_seconds is not None
+                            try:
+                                self._tsreadex_process = await asyncio.create_subprocess_exec(
+                                    LIBRARY_PATH['FFmpeg'], *self.buildFFmpegMMTRemuxOptions(mmt_trim_seconds),
+                                    stdin = source_read_pipe,
+                                    stdout = tsreadex_write_pipe,
+                                    stderr = asyncio.subprocess.DEVNULL,
+                                )
+                            finally:
+                                os.close(source_read_pipe)
+                                source_read_pipe = None
                     # MPEG-TS を処理する場合で、直前に PAT/PMT を抽出できた場合
                     # PAT/PMT を先頭に加えて tsreadex に入力する
                     elif initial_pat_pmt_data is not None:
@@ -1214,15 +1224,15 @@ class VideoEncodingTask:
                         try:
                             self._tsreadex_process = await asyncio.subprocess.create_subprocess_exec(
                                 LIBRARY_PATH['tsreadex'], *tsreadex_options,
-                                stdin = file or psisimux_read_pipe,  # シークされたファイルポインタか psisimux からの入力を渡す
+                                stdin = file or source_read_pipe,  # シークされたファイルポインタか psisimux からの入力を渡す
                                 stdout = tsreadex_write_pipe,  # エンコーダーに繋ぐ
                                 stderr = asyncio.subprocess.DEVNULL,
                             )
                         finally:
                             # psisimux の read 側は子プロセスに渡したので、親プロセス側で使わない場合はクローズする
-                            if psisimux_read_pipe is not None:
-                                os.close(psisimux_read_pipe)
-                                psisimux_read_pipe = None
+                            if source_read_pipe is not None:
+                                os.close(source_read_pipe)
+                                source_read_pipe = None
                 finally:
                     # tsreadex の書き込み用パイプは子プロセスに渡したので、親プロセス側では必ずクローズする
                     if tsreadex_write_pipe is not None:
@@ -1238,36 +1248,21 @@ class VideoEncodingTask:
                     if self.video_stream.quality == 'copy':
                         encoder_options = self.buildFFmpegCopyOptions(
                             output_ts_offset,
-                            mmt_seek_seconds = (
-                                current_segment.source_start_seconds
-                                if recorded_video.container_format == 'MMT/TLV'
-                                else None
-                            ),
-                            mmt_input_file_path = (
-                                recorded_video.file_path
-                                if recorded_video.container_format == 'MMT/TLV'
-                                else None
-                            ),
+                            mmt_seek_seconds = mmt_trim_seconds,
                         )
-                    elif recorded_video.container_format == 'MMT/TLV':
+                    else:
                         encoder_options = self.buildFFmpegOptions(
                             self.video_stream.quality,
                             output_ts_offset,
-                            mmt_seek_seconds = current_segment.playlist_start_seconds,
+                            mmt_seek_seconds = mmt_trim_seconds,
                         )
-                    else:
-                        encoder_options = self.buildFFmpegOptions(self.video_stream.quality, output_ts_offset)
                     logging.info(f'{self.video_stream.log_prefix} FFmpeg Commands:\nffmpeg {" ".join(encoder_options)}')
 
                     # エンコーダープロセスを作成・実行
                     try:
                         self._encoder_process = await asyncio.subprocess.create_subprocess_exec(
                             LIBRARY_PATH['FFmpeg'], *encoder_options,
-                            stdin = (
-                                asyncio.subprocess.DEVNULL
-                                if recorded_video.container_format == 'MMT/TLV'
-                                else tsreadex_read_pipe
-                            ),
+                            stdin = tsreadex_read_pipe,
                             stdout = asyncio.subprocess.PIPE,  # ストリーム出力
                             stderr = asyncio.subprocess.PIPE,  # ストリーム出力
                         )
@@ -1538,7 +1533,7 @@ class VideoEncodingTask:
                                         break
 
                                     # MMT/TLV の別ファイルや欠落区間へ到達したら、現在の FFmpeg はここで終了する。
-                                    ## 次のセグメント要求が新しい libaribtlv demux コンテキストを開始し、HLS の discontinuity と対応する。
+                                    ## 次のセグメント要求で新しい tlvdemux を起動し、HLS の discontinuity と対応する。
                                     next_segment = self.video_stream.segments[current_sequence]
                                     if (
                                         next_segment.is_gap is True or
@@ -1666,21 +1661,21 @@ class VideoEncodingTask:
                     ## 抜けているはずなので、イベントループ (メインスレッド) が os.close() で固まる懸念はない
                     self.__closeTSReadExInputPipe()
 
-                # psisimux プロセスを終了 (MPEG-4 経路でのみ存在、PAT/PMT feed 経路とは独立)
-                if self._psisimux_process is not None:
+                # ファイル入力プロセス (psisimux / tlvdemux) を終了する。
+                if self._source_process is not None:
                     try:
-                        if self._psisimux_process.returncode is None:
-                            self._psisimux_process.kill()
+                        if self._source_process.returncode is None:
+                            self._source_process.kill()
                             try:
                                 # プロセスの終了を待機
-                                await asyncio.wait_for(self._psisimux_process.wait(), timeout=5.0)
-                                logging.debug(f'{self.video_stream.log_prefix} psisimux process terminated cleanly.')
+                                await asyncio.wait_for(self._source_process.wait(), timeout=5.0)
+                                logging.debug(f'{self.video_stream.log_prefix} source process terminated cleanly.')
                             except (TimeoutError, asyncio.CancelledError):
                                 # 稀に終了待ちがタイムアウト/キャンセルすることがあるが致命的ではない
-                                logging.warning(f'{self.video_stream.log_prefix} psisimux process termination wait timed out or cancelled.')
+                                logging.warning(f'{self.video_stream.log_prefix} source process termination wait timed out or cancelled.')
                     except Exception as ex:
-                        logging.error(f'{self.video_stream.log_prefix} Failed to terminate psisimux process:', exc_info=ex)
-                    self._psisimux_process = None
+                        logging.error(f'{self.video_stream.log_prefix} Failed to terminate source process:', exc_info=ex)
+                    self._source_process = None
 
                 # PID を取得する前のキャンセルは正常な終了理由であり、エンコード失敗として再起動しない
                 # 子プロセスの終了待機中にも cancel() が呼ばれるため、後片付け後に改めて確認する
@@ -1730,12 +1725,12 @@ class VideoEncodingTask:
             ## 既に閉じられていれば OSError になるだけなので握りつぶしてよい
             ## ここで回収するのは子プロセス側へ継承される読み込み側 FD のみで、
             ## 親プロセス側で書き込みを担当する FD は __closeTSReadExInputPipe() で別途閉じる
-            if psisimux_read_pipe is not None:
+            if source_read_pipe is not None:
                 try:
-                    os.close(psisimux_read_pipe)
+                    os.close(source_read_pipe)
                 except OSError:
                     pass
-                psisimux_read_pipe = None
+                source_read_pipe = None
             if tsreadex_read_pipe is not None:
                 try:
                     os.close(tsreadex_read_pipe)
@@ -1777,20 +1772,19 @@ class VideoEncodingTask:
                 except Exception as ex:
                     logging.error(f'{self.video_stream.log_prefix} Failed to terminate tsreadex process in final cleanup:', exc_info=ex)
 
-            # psisimux プロセス
-            ## MP4 形式の録画ファイルを処理するときだけ起動されるツールで、tsreadex への入力経路とは独立している
-            if self._psisimux_process is not None:
+            # ファイル入力プロセス (psisimux / tlvdemux) を終了する。
+            if self._source_process is not None:
                 try:
-                    if self._psisimux_process.returncode is None:
-                        self._psisimux_process.kill()
+                    if self._source_process.returncode is None:
+                        self._source_process.kill()
                         try:
-                            await asyncio.wait_for(self._psisimux_process.wait(), timeout=5.0)
-                            logging.debug(f'{self.video_stream.log_prefix} psisimux process terminated cleanly in final cleanup.')
+                            await asyncio.wait_for(self._source_process.wait(), timeout=5.0)
+                            logging.debug(f'{self.video_stream.log_prefix} source process terminated cleanly in final cleanup.')
                         except (TimeoutError, asyncio.CancelledError):
-                            logging.warning(f'{self.video_stream.log_prefix} psisimux process termination wait timed out or cancelled in final cleanup.')
+                            logging.warning(f'{self.video_stream.log_prefix} source process termination wait timed out or cancelled in final cleanup.')
                 except Exception as ex:
-                    logging.error(f'{self.video_stream.log_prefix} Failed to terminate psisimux process in final cleanup:', exc_info=ex)
-                self._psisimux_process = None
+                    logging.error(f'{self.video_stream.log_prefix} Failed to terminate source process in final cleanup:', exc_info=ex)
+                self._source_process = None
 
             # フィードタスクの完了を待つ
             ## ここに到達した時点で既にエンコーダーと tsreadex の終了待機 (asyncio.wait_for()) が完了している
@@ -1895,16 +1889,14 @@ class VideoEncodingTask:
                 except Exception as ex:
                     logging.error(f'{self.video_stream.log_prefix} Failed to terminate tsreadex process:', exc_info=ex)
 
-            # psisimux プロセスを強制終了する
-            ## MPEG-4 録画ファイルを処理するときだけ起動されるツールで、tsreadex への入力経路とは独立している
-            ## 終了順序の本筋からは外れるが、取り残されないよう同じタイミングで止めておく
-            if self._psisimux_process is not None:
+            # ファイル入力プロセス (psisimux / tlvdemux) を終了する。
+            if self._source_process is not None:
                 try:
-                    if self._psisimux_process.returncode is None:
-                        self._psisimux_process.kill()
-                        logging.debug(f'{self.video_stream.log_prefix} psisimux process kill signal sent (cancel).')
+                    if self._source_process.returncode is None:
+                        self._source_process.kill()
+                        logging.debug(f'{self.video_stream.log_prefix} source process kill signal sent (cancel).')
                 except Exception as ex:
-                    logging.error(f'{self.video_stream.log_prefix} Failed to terminate psisimux process:', exc_info=ex)
+                    logging.error(f'{self.video_stream.log_prefix} Failed to terminate source process:', exc_info=ex)
 
             # 所要時間を記録する
             ## 200ms を超えていた場合のみ警告を出す (それ未満なら正常範囲)

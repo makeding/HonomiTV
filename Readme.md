@@ -22,8 +22,7 @@ BS4K / BS8K 対応は HonomiTV 単体の機能ではありません。受信・�
 
 **解析・変換の共通基盤**
 
-- **[libaribtlv](https://github.com/makeding/libaribtlv)**: TLV・圧縮 IP・MMTP、MMT-SI、映像・音声・字幕・データ放送リソース、録画インデックスと実時間を扱うネイティブコア
-- **[ffmpeg-libaribtlv](https://github.com/makeding/ffmpeg-libaribtlv)**: libaribtlv を FFmpeg から利用するためのパッチ群。サーバー側のメタデータ解析、サムネイル生成、CM 解析、録画シーク、MPEG-TS への再多重化に利用
+- **[tlvdemux](https://github.com/makeding/tlvdemux)**: サーバー側の MMT/TLV ライブ変換・録画シーク・サムネイル生成・CM 解析には、`pipe --mpegts --primary-layer-only` と `--seek` に対応した同梱の `tlvdemux` を利用する。FFmpeg / FFprobe は標準の MPEG-TS 入力を使用する
 
 **Web ブラウザでの再生・データ放送**
 
@@ -285,7 +284,7 @@ cd ..
 
 > [!IMPORTANT]
 > **KonomiTV サーバー本体は Windows と Linux の両方で動作するように設計されていますが、メディア配信サーバーとして動作するために、多くの外部ソフトウェアを必要とします。**  
-> 実行環境である CPython や、FFmpeg / QSVEncC などの動画エンコードやストリーミングに必要なツール類は、すべて [KonomiTV のサードパーティーライブラリ](https://github.com/tsukumijima/KonomiTV/blob/master/.github/workflows/build_thirdparty.yaml) に同梱されており、OS に依存せず単独で動作するよう細かく調整されています。  
+> 実行環境である CPython や、FFmpeg / QSVEncC などの動画エンコードやストリーミングに必要なツール類は、すべて [KonomiTV のサードパーティーライブラリ](https://github.com/makeding/HonomiTV/blob/h-dev/.github/workflows/build_thirdparty.yaml) に同梱されており、OS に依存せず単独で動作するよう細かく調整されています。
 > そのため、通常は Linux 環境であっても追加のパッケージインストールは必要ありませんが、検証できていない新しい OS ではうまく動作しない可能性もあります。
 
 ### クライアント
@@ -1298,7 +1297,7 @@ Copy-Item -Force config.example.yaml config.yaml
 cp -a config.example.yaml config.yaml
 nano config.yaml
 
-# 最新のサードパーティーライブラリを GitHub Actions からダウンロード
+# 最新のサードパーティーライブラリを HonomiTV の GitHub Releases からダウンロード
 ## 本番環境用のスタンドアローン版 Python もサードパーティーライブラリに含まれている
 ## 初回実行時は、uv が一時的な仮想環境 (.venv) を自動的に作成してから実行する
 cd server/
@@ -1316,6 +1315,9 @@ uv sync --python ./thirdparty/Python/bin/python
 > [!NOTE]  
 > `git pull` で更新した結果、サードパーティーライブラリの Python のバージョンが上がった場合は、`uv run task update-thirdparty` でサードパーティーライブラリを更新してから、上記と同じ `uv sync --python` で仮想環境を作り直してください。  
 > サードパーティーライブラリの更新時に Python のバージョンが変わったことが検出されると、作り直しに必要なコマンドも表示されます。
+
+起動時に `tlvdemux` などの不足が表示された場合は、サーバーを停止して `server/` で `uv run task update-thirdparty` を実行してください。
+手動で更新する場合は [HonomiTV Thirdparty](https://github.com/makeding/HonomiTV/releases/tag/thirdparty) から利用環境用のアーカイブをダウンロードし、`server/` 直下に展開してください。
 
 ### サーバーの起動
 

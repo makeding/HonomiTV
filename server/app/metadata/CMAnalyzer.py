@@ -542,16 +542,17 @@ class GenericCMAnalyzer:
     async def resolveInputDescriptor(self, request: CMAnalyzerRequest) -> CMInputDescriptor:
         """FFprobe の実データから対象 stream を決定する。"""
 
+        input_options, input_path, source_command = self._mediaInput(request)
         process = await self._runProcessWithDiagnostics((
             str(self.ffprobe_path),
             '-v', 'error',
-            *self._inputFormatOptions(request),
+            *input_options,
             '-show_format',
             '-show_streams',
             '-show_programs',
             '-of', 'json',
-            str(request.recorded_file_path),
-        ), self._buildMediaEnvironment(request), request.work_directory / 'processes.log')
+            input_path,
+        ), self._buildMediaEnvironment(request), request.work_directory / 'processes.log', source_command)
         if process.return_code != 0:
             raise OSError(process.diagnostic or 'FFprobe failed.')
         payload = json.loads(process.output)
@@ -1007,12 +1008,13 @@ class GenericCMAnalyzer:
         )
         published_paths: list[Path] = []
         try:
+            input_options, input_path, source_command = self._mediaInput(request)
             process = await self._runProcessWithDiagnostics((
                 str(self.ffmpeg_path),
                 '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
                 '-fflags', '+genpts+discardcorrupt',
-                *self._inputFormatOptions(request),
-                '-i', str(request.recorded_file_path),
+                *input_options,
+                '-i', input_path,
                 # video-only Matroska: chapterとlogoがこの同じ媒体・indexを読む。
                 '-map', f'0:{descriptor.video_stream_index}',
                 '-an', '-sn', '-dn',
@@ -1031,7 +1033,7 @@ class GenericCMAnalyzer:
                 '-rf64', 'auto',
                 '-f', 'wav',
                 str(raw_audio_partial_path),
-            ), environment, request.work_directory / 'processes.log')
+            ), environment, request.work_directory / 'processes.log', source_command)
             if process.return_code != 0:
                 self._removeFiles(temporary_paths)
                 return process
@@ -1122,14 +1124,23 @@ class GenericCMAnalyzer:
             await request.stage_callback(stage, progress)
 
     @staticmethod
-    def _inputFormatOptions(request: CMAnalyzerRequest) -> tuple[str, ...]:
-        """録画コンテナに応じて FFmpeg / FFprobe の入力 demuxer を固定する。"""
+    def _mediaInput(request: CMAnalyzerRequest) -> tuple[tuple[str, ...], str, tuple[str, ...]]:
+        """
+        FFprobe と FFmpeg で同じ入力ストリーム順を使うためのコマンドを組み立てる。
 
-        # Raw TLV は拡張子や先頭バイトだけでは安定して自動判定できないため、
-        # libaribtlv を組み込んだ同梱 FFmpeg に demuxer を明示する。
+        Args:
+            request (CMAnalyzerRequest): 解析対象の録画
+
+        Returns:
+            tuple[tuple[str, ...], str, tuple[str, ...]]: 入力オプション、入力パス、前段コマンド
+        """
+
+        path = str(request.recorded_file_path)
         if request.container_format == 'MMT/TLV':
-            return ('-f', 'libaribtlv')
-        return ()
+            return ('-f', 'mpegts'), 'pipe:0', (
+                LIBRARY_PATH['tlvdemux'], 'pipe', '--mpegts', '--primary-layer-only', path,
+            )
+        return (), path, ()
 
     @classmethod
     def _parseCMSections(
@@ -1196,6 +1207,7 @@ class GenericCMAnalyzer:
         self,
         command: tuple[str, ...],
         environment: Mapping[str, str],
+        stdin: int | None = None,
     ) -> _ProcessResult:
         """
         外部プロセスを実行し、省略していない標準出力と標準エラーを返す。
@@ -1203,6 +1215,7 @@ class GenericCMAnalyzer:
         Args:
             command (tuple[str, ...]): 実行するコマンドと引数。
             environment (Mapping[str, str]): プロセスへ渡す環境変数。
+            stdin (int | None): 入力パイプの読み込み側。
 
         Returns:
             _ProcessResult: 終了コードと標準出力・標準エラー。
@@ -1213,6 +1226,7 @@ class GenericCMAnalyzer:
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
+                stdin=stdin,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=dict(environment),
@@ -1259,6 +1273,7 @@ class GenericCMAnalyzer:
         command: tuple[str, ...],
         environment: Mapping[str, str],
         diagnostic_log_path: Path,
+        source_command: tuple[str, ...] = (),
     ) -> _ProcessResult:
         """
         共通実行境界の結果へ再現条件を補い、完全な診断ログを保存する。
@@ -1267,6 +1282,7 @@ class GenericCMAnalyzer:
             command (tuple[str, ...]): 実行するコマンドと引数。
             environment (Mapping[str, str]): プロセスへ渡す環境変数。
             diagnostic_log_path (Path): 全工程の診断ログを追記するファイル。
+            source_command (tuple[str, ...]): MPEG-TS を出力する前段のコマンド。
 
         Returns:
             _ProcessResult: 終了コードと省略していない標準出力・標準エラー。
@@ -1274,7 +1290,43 @@ class GenericCMAnalyzer:
 
         started_at = datetime.now().astimezone().isoformat(timespec='milliseconds')
         started_monotonic = time.monotonic()
-        process_result = await self._runProcess(command, environment)
+        if source_command:
+            # FFprobe は解析が済むと途中で終了するため、読み込み側を先に閉じて tlvdemux の終了を待つ。
+            read_pipe, write_pipe = os.pipe()
+            try:
+                try:
+                    source = await asyncio.create_subprocess_exec(
+                        *source_command,
+                        stdout = write_pipe,
+                        stderr = asyncio.subprocess.PIPE,
+                        env = dict(environment),
+                    )
+                finally:
+                    os.close(write_pipe)
+                source_output = asyncio.create_task(source.communicate())
+                try:
+                    process_result = await self._runProcess(command, environment, stdin=read_pipe)
+                except BaseException:
+                    if source.returncode is None:
+                        source.kill()
+                    await source_output
+                    raise
+            finally:
+                os.close(read_pipe)
+            _, source_stderr = await source_output
+            source_result = _ProcessResult(
+                source.returncode or 0,
+                '',
+                source_stderr.decode('utf-8', errors='replace').strip(),
+                source_command,
+                started_at,
+                time.monotonic() - started_monotonic,
+            )
+            await self._appendProcessDiagnostic(diagnostic_log_path, source_result, environment)
+            if source_result.return_code != 0 and process_result.return_code == 0:
+                return source_result
+        else:
+            process_result = await self._runProcess(command, environment)
         result = replace(
             process_result,
             command=command,

@@ -589,7 +589,7 @@ class ThumbnailGenerator:
             LoadConfig(bypass_validation=True)
 
         # 1. フレーム抽出を実行し、候補区間内のフレームをスコアリングして最良フレームを特定する
-        ## PyAV が同梱する FFmpeg には MMT/TLV demuxer がないため、MMT/TLV のみパッチ済み同梱 FFmpeg を使う。
+        ## MMT/TLV は tlvdemux で MPEG-TS に変換して FFmpeg に渡す。
         ## 映像 PID や映像ストリーム構成が途中で変わる TS は PyAV のストリーム固定シークと相性が悪いため、
         ## 該当録画だけ tsreadex で映像 PID を固定化した TS を順次デコードする
         if self.container_format == 'MMT/TLV':
@@ -819,6 +819,36 @@ class ThumbnailGenerator:
             return None
 
 
+    def __runMMTSFFmpeg(self, options: list[str], timeout: int) -> subprocess.CompletedProcess[bytes]:
+        """
+        tlvdemux の MPEG-TS 出力からサムネイル用フレームをデコードする。
+
+        Args:
+            options (list[str]): FFmpeg コマンドと引数
+            timeout (int): デコードの制限時間 (秒)
+
+        Returns:
+            subprocess.CompletedProcess[bytes]: FFmpeg の出力と終了状態
+        """
+
+        with subprocess.Popen(
+            [LIBRARY_PATH['tlvdemux'], 'pipe', '--mpegts', '--primary-layer-only', str(self.file_path)],
+            stdout = subprocess.PIPE,
+        ) as source:
+            try:
+                return subprocess.run(
+                    options,
+                    stdin = source.stdout,
+                    capture_output = True,
+                    timeout = timeout,
+                    check = False,
+                )
+            finally:
+                # 先頭フレームの取得やタイムアウトで読み手が終了したら、残りの録画の処理も止める。
+                if source.poll() is None:
+                    source.kill()
+
+
     def __detectMMTSHDRTransfer(self) -> Literal['HLG', 'PQ'] | None:
         """
         MMT/TLV の先頭 I フレームから HDR の映像伝達特性を検出する
@@ -843,20 +873,15 @@ class ThumbnailGenerator:
                 '-hide_banner',
                 '-loglevel', 'info',
                 '-threads', '1', '-filter_threads', '1',
-                '-f', 'libaribtlv',
+                '-f', 'mpegts',
                 '-skip_frame', 'nointra',
-                '-i', str(self.file_path),
+                '-i', 'pipe:0',
                 '-map', '0:v:0',
                 '-frames:v', '1',
                 '-f', 'null',
                 '-',
             ]
-            process = subprocess.run(
-                probe_options,
-                capture_output = True,
-                timeout = self.MMTS_COLOR_TRANSFER_PROBE_TIMEOUT,
-                check = False,
-            )
+            process = self.__runMMTSFFmpeg(probe_options, self.MMTS_COLOR_TRANSFER_PROBE_TIMEOUT)
             stderr_text = process.stderr.decode('utf-8', errors='ignore')
 
             # FFmpeg のストリーム情報には、SPS の VUI から読み取った transfer_characteristics が表示される。
@@ -938,8 +963,7 @@ class ThumbnailGenerator:
                 ])
             video_filters.append(f'scale={scoring_width}:{scoring_height}')
 
-            # PyAV の wheel が内蔵する FFmpeg には MMT/TLV demuxer がないため、
-            # thirdparty に同梱した MMT/TLV 対応 FFmpeg を別プロセスとして使う。
+            # tlvdemux の出力を標準の MPEG-TS 入力として読み込む。
             ## 4K HEVC を全フレームデコードすると負荷が高いため、I フレームだけをデコードし、
             ## fps filter で従来と同じ tile_interval_sec ごとのフレームに揃える。
             ffmpeg_options = [
@@ -947,9 +971,9 @@ class ThumbnailGenerator:
                 '-nostdin',
                 '-loglevel', 'error',
                 '-threads', '1', '-filter_threads', '1',
-                '-f', 'libaribtlv',
+                '-f', 'mpegts',
                 '-skip_frame', 'nointra',
-                '-i', str(self.file_path),
+                '-i', 'pipe:0',
                 '-map', '0:v:0',
                 '-vf', ','.join(video_filters),
                 '-frames:v', str(expected_frame_count),
@@ -961,12 +985,7 @@ class ThumbnailGenerator:
 
             # rawvideo を stdout から一括取得し、1フレームごとの BGR 配列に復元する。
             ## 従来経路も全スコアリング用フレームをメモリ上に保持するため、メモリ使用量は同程度に収まる。
-            process = subprocess.run(
-                ffmpeg_options,
-                capture_output = True,
-                timeout = self.MMTS_FRAME_EXTRACTION_TIMEOUT,
-                check = False,
-            )
+            process = self.__runMMTSFFmpeg(ffmpeg_options, self.MMTS_FRAME_EXTRACTION_TIMEOUT)
             frame_size = scoring_width * scoring_height * 3
             decoded_frame_count = len(process.stdout) // frame_size
             trailing_byte_count = len(process.stdout) % frame_size

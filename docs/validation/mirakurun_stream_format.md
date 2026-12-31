@@ -7,7 +7,7 @@ the GET operation.  The request has a two-second timeout, and the result is cach
 network or timeout failure is not cached, so a temporarily unavailable tuner can
 recover without restarting HonomiTV.
 
-When that contract is present, Raw MMTS and BS4K FFmpeg/libaribtlv inputs request
+When that contract is present, Raw MMTS and BS4K tlvdemux inputs request
 `decode=1&format=tlv`.  This keeps the TLV container while allowing Mirakurun's
 independent B61 decoder to run.  Regular TS live inputs request
 `decode=1&format=ts`, so decoder configuration cannot accidentally change the

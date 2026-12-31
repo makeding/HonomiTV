@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import zipfile
 from pathlib import Path
 from typing import Literal
 
@@ -50,9 +49,9 @@ def main(
 
     # サードパーティーライブラリのダウンロードベース URL
     if download_version == 'latest':
-        THIRDPARTY_BASE_URL = 'https://nightly.link/tsukumijima/KonomiTV/workflows/build_thirdparty.yaml/master/'
+        THIRDPARTY_BASE_URL = 'https://github.com/makeding/HonomiTV/releases/download/thirdparty/'
     else:
-        THIRDPARTY_BASE_URL = f'https://github.com/tsukumijima/KonomiTV/releases/download/v{download_version}/'
+        THIRDPARTY_BASE_URL = f'https://github.com/makeding/HonomiTV/releases/download/v{download_version}/'
 
     # ***** 以下はアップデーターのサードパーティーライブラリの更新処理をベースに実装したもの *****
 
@@ -83,11 +82,10 @@ def main(
     elif platform_type == 'Linux' and is_arm_device is True:
         thirdparty_compressed_file_name = 'thirdparty-linux-arm.tar.xz'
     thirdparty_url = THIRDPARTY_BASE_URL + thirdparty_compressed_file_name
-    if download_version == 'latest':
-        thirdparty_url = thirdparty_url + '.zip'
 
     # GitHub からサードパーティーライブラリをダウンロード
     thirdparty_response = requests.get(thirdparty_url, stream=True)
+    thirdparty_response.raise_for_status()
     if thirdparty_response.headers.get('Content-length') is not None:
         task_id = progress.add_task('', total=float(thirdparty_response.headers['Content-length']))
     else:
@@ -115,13 +113,7 @@ def main(
         # 自分自身が動いている Python を上書きしてしまうと途中で終了してしまうので、一旦インストールディレクトリ直下に解凍し、
         # 最後に (インストールディレクトリ)/server/ 内に移動する
 
-        # latest のみ、圧縮ファイルがさらに zip で包まれているので、それを解凍
         thirdparty_compressed_file_path = thirdparty_compressed_file.name
-        if download_version == 'latest':
-            with zipfile.ZipFile(thirdparty_compressed_file.name, mode='r') as zip_file:
-                zip_file.extractall(INSTALLED_DIR)
-            thirdparty_compressed_file_path = INSTALLED_DIR / thirdparty_compressed_file_name
-            Path(thirdparty_compressed_file.name).unlink()
 
         if platform_type == 'Windows':
             # Windows: 7-Zip 形式のアーカイブを解凍

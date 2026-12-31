@@ -122,6 +122,17 @@ def main(
         if Path(library_path).is_file() is False:
             logging.error(f'{library_name} がサードパーティーライブラリとして配置されていないため、KonomiTV を起動できません。')
             logging.error(f'{library_name} が {library_path} に配置されているかを確認してください。')
+            release_url = 'https://github.com/makeding/HonomiTV/releases/tag/thirdparty'
+            archive = 'thirdparty-windows.7z'
+            if sys.platform != 'win32':
+                archive = 'thirdparty-linux-arm.tar.xz' if current_arch == 'aarch64' else 'thirdparty-linux.tar.xz'
+            logging.error('サーバーを停止した状態で、server/ で uv run task update-thirdparty を実行してください。')
+            logging.error(f'手動で更新する場合は {release_url} から {archive} をダウンロードし、server/ に展開してください。')
+            # サービス起動時は入力を待たず、対話端末でのみ配布ページへ案内する。
+            if sys.stdin is not None and sys.stdin.isatty() and typer.confirm(
+                'サードパーティーライブラリの更新ページを開きますか？', default=False,
+            ):
+                typer.launch(release_url)
             sys.exit(1)
 
     # ***** サーバー設定データのロード *****

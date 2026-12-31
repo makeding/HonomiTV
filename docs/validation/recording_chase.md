@@ -3,6 +3,7 @@
 ## Observable contract
 
 - Recording list/detail duration follows observed media growth rather than the initial metadata duration or elapsed wall-clock time. Playback exposes only the safely readable media boundary; completed recordings retain their final duration.
+- MMT/TLV playback seeks on the source file with `tlvdemux pipe --mpegts --seek SECONDS`. FFmpeg consumes MPEG-TS on stdin and trims only the interval between the reported random access point and the requested source time. A split recording uses the local timestamp of the selected file.
 - Dynamic progress and early covers use the existing MPEG-TS PCR/DTS tracking path. MP4 and MMT/TLV retain their existing metadata fallback until a format-specific readable-media probe is available; they must not be treated as verified growing timelines.
 - Around five minutes into the program, excluding recording lead-in, generate an early representative cover once the corresponding media has actually been written. Five minutes is a selection heuristic, not proof that commercials have ended.
 - Extract only a few candidate frames from a stable written region behind the growing edge, with bounded input and execution time. Do not copy the entire recording, lock the writer, or run the full completed-file analysis on a growing recording.

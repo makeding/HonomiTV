@@ -9,7 +9,6 @@ import sys
 import tarfile
 import tempfile
 import urllib.parse
-import zipfile
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -717,18 +716,17 @@ def Installer(version: str, answers: InstallerAnswers) -> bool:
 
         # GitHub からサードパーティーライブラリをダウンロード
         if version == 'latest':
-            thirdparty_base_url = 'https://nightly.link/tsukumijima/KonomiTV/workflows/build_thirdparty.yaml/master/'
+            thirdparty_base_url = 'https://github.com/makeding/HonomiTV/releases/download/thirdparty/'
         else:
-            thirdparty_base_url = f'https://github.com/tsukumijima/KonomiTV/releases/download/v{version}/'
+            thirdparty_base_url = f'https://github.com/makeding/HonomiTV/releases/download/v{version}/'
         thirdparty_compressed_file_name = 'thirdparty-windows.7z'
         if platform_type == 'Linux' and is_arm_device is False:
             thirdparty_compressed_file_name = 'thirdparty-linux.tar.xz'
         elif platform_type == 'Linux' and is_arm_device is True:
             thirdparty_compressed_file_name = 'thirdparty-linux-arm.tar.xz'
         thirdparty_url = thirdparty_base_url + thirdparty_compressed_file_name
-        if version == 'latest':
-            thirdparty_url = thirdparty_url + '.zip'
         thirdparty_response = requests.get(thirdparty_url, stream=True)
+        thirdparty_response.raise_for_status()
         task_id = progress.add_task('', total=float(thirdparty_response.headers['Content-length']))
 
         # ダウンロードしたデータを随時一時ファイルに書き込む
@@ -745,13 +743,7 @@ def Installer(version: str, answers: InstallerAnswers) -> bool:
         progress.add_task('', total=None)
         with progress:
 
-            # latest のみ、圧縮ファイルがさらに zip で包まれているので、それを解凍
             thirdparty_compressed_file_path = thirdparty_compressed_file.name
-            if version == 'latest':
-                with zipfile.ZipFile(thirdparty_compressed_file.name, mode='r') as zip_file:
-                    zip_file.extractall(install_path / 'server/')
-                thirdparty_compressed_file_path = install_path / 'server' / thirdparty_compressed_file_name
-                Path(thirdparty_compressed_file.name).unlink()
 
             if platform_type == 'Windows':
                 # Windows: 7-Zip 形式のアーカイブを解凍

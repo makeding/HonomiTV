@@ -308,7 +308,10 @@ class UpstreamPlaybackAPITest(unittest.IsolatedAsyncioTestCase):
 
         encoding_task = object.__new__(VideoEncodingTask)
         normal_options = encoding_task.buildFFmpegCopyOptions(0.0)
-        mmt_options = encoding_task.buildFFmpegCopyOptions(0.0, mmt_seek_seconds=0.0, mmt_input_file_path='/recording.mmt')
+        mmt_options = encoding_task.buildFFmpegCopyOptions(0.0, mmt_seek_seconds=0.25)
+        self.assertEqual(mmt_options[mmt_options.index('-i') + 1], 'pipe:0')
+        self.assertGreater(mmt_options.index('-ss'), mmt_options.index('-i'))
+        self.assertEqual(mmt_options[mmt_options.index('-ss') + 1], '0.25')
         self.assertIn('0:a:1', normal_options)
         self.assertIn('anullsrc=channel_layout=stereo:sample_rate=48000', mmt_options)
         self.assertIn('1:a:0', mmt_options)

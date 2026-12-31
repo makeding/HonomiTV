@@ -15,7 +15,7 @@ jobs:
   ## リリースコミットでのみ実行する
   build_installer:
     if: contains(github.event.head_commit.message, 'Release:')
-    uses: tsukumijima/KonomiTV/.github/workflows/build_installer.yaml@master
+    uses: ./.github/workflows/build_installer.yaml
 
   # サードパーティーライブラリのビルド
   ## リリースコミットでのみ実行する

@@ -291,7 +291,7 @@ async def VideoHLSPlaylistAPI(
         stream_quality.encoding_options,
     )
 
-    # 中断した MMT/TLV 録画をそのまま連結すると libaribtlv の demux 状態が壊れるため、HLS 用の仮想時間軸を構成する。
+    # 中断した MMT/TLV 録画はファイルごとに tlvdemux を起動するため、HLS 用の仮想時間軸を構成する。
     ## 原始 TLV のダウンロード API はこの経路を通らず、従来どおり単一ファイルだけを返す。
     await ConfigureSourceTimeline(video_stream, recorded_program, stream_quality)
 
