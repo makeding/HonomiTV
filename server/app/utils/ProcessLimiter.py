@@ -1,8 +1,11 @@
 
 import asyncio
+import sys
 from typing import ClassVar
 
 import psutil
+
+from app.utils import LimitWorkerProcessResourcePriority
 
 
 class ProcessLimiter:
@@ -14,6 +17,31 @@ class ProcessLimiter:
     # key: プロセスを識別するキー
     # value: そのプロセス用の Semaphore
     _semaphores: ClassVar[dict[str, asyncio.Semaphore]] = {}
+
+
+    @staticmethod
+    def limitRecordedAnalysisWorker() -> None:
+        """
+        録画解析の子プロセスとそこから起動する FFmpeg の CPU 使用範囲を制限する。
+
+        Args:
+            なし
+
+        Returns:
+            None
+        """
+
+        LimitWorkerProcessResourcePriority()
+
+        # 同時実行数だけでは各ライブラリが全コアを使えるため、解析ワーカーは許可された同じ 1 CPU を共有する。
+        # 親の配信プロセスとエンコーダーは元の CPU 割り当てを維持する。
+        if sys.platform in ('linux', 'win32'):
+            worker = psutil.Process()
+            worker.cpu_affinity([max(worker.cpu_affinity())])
+
+        # OpenCV のスレッド設定はプロセス全体に作用するため、解析子プロセス内だけで変更する。
+        import cv2
+        cv2.setNumThreads(0)
 
 
     @classmethod

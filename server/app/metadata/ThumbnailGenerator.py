@@ -32,11 +32,8 @@ from app.constants import (
     THUMBNAILS_DIR,
 )
 from app.models.RecordedVideo import RecordedVideo
-from app.utils import (
-    LimitWorkerProcessResourcePriority,
-    ShutdownProcessPoolExecutor,
-    SubmitToProcessPoolExecutor,
-)
+from app.utils import ShutdownProcessPoolExecutor, SubmitToProcessPoolExecutor
+from app.utils.ProcessLimiter import ProcessLimiter
 
 
 class ThumbnailGenerator:
@@ -393,7 +390,7 @@ class ThumbnailGenerator:
             max_workers=1,
             mp_context=PROCESS_POOL_CONTEXT,
             # 子プロセス側で CPU / ディスク I/O 優先度を下げ、ライブ視聴や録画の処理を妨げないようにする
-            initializer=LimitWorkerProcessResourcePriority,
+            initializer=ProcessLimiter.limitRecordedAnalysisWorker,
         )
         should_wait_executor = True
         try:
@@ -619,6 +616,7 @@ class ThumbnailGenerator:
         if not self.__saveRepresentativeThumbnail(best_frame):
             logging.error(f'{self.file_path}: Failed to save representative thumbnail.')
             return False
+        del best_frame
 
         logging.info(f'{self.file_path}: Representative thumbnail saved. ({time.time() - start_time_representative:.2f} sec)')
 
@@ -668,6 +666,7 @@ class ThumbnailGenerator:
                     logging.error(f'{self.file_path}: No video stream found in ThumbnailGenerator.')
                     return None
                 video_stream = container.streams.video[0]
+                video_stream.codec_context.thread_count = 1
                 # コンテナは 1 回だけ開き、各フレーム抽出で seek を繰り返す
                 ## MPEG-TS でも実測で問題なければ再オープンを避けられるため、まずは 1 回オープンで検証する
                 # I フレームのみデコードする設定（FFmpeg の -skip_frame nointra 相当）
@@ -795,6 +794,7 @@ class ThumbnailGenerator:
                         try:
                             container = av.open(str(self.file_path), format=format_name)
                             video_stream = container.streams.video[0]
+                            video_stream.codec_context.thread_count = 1
                             video_stream.codec_context.skip_frame = 'NONINTRA'
                         except (av.error.FFmpegError, OSError) as reopen_ex:
                             logging.error(
@@ -839,6 +839,7 @@ class ThumbnailGenerator:
                 '-nostdin',
                 '-hide_banner',
                 '-loglevel', 'info',
+                '-threads', '1', '-filter_threads', '1',
                 '-f', 'libaribtlv',
                 '-skip_frame', 'nointra',
                 '-i', str(self.file_path),
@@ -942,6 +943,7 @@ class ThumbnailGenerator:
                 LIBRARY_PATH['FFmpeg'],
                 '-nostdin',
                 '-loglevel', 'error',
+                '-threads', '1', '-filter_threads', '1',
                 '-f', 'libaribtlv',
                 '-skip_frame', 'nointra',
                 '-i', str(self.file_path),
@@ -949,6 +951,7 @@ class ThumbnailGenerator:
                 '-vf', ','.join(video_filters),
                 '-frames:v', str(expected_frame_count),
                 '-pix_fmt', 'bgr24',
+                '-threads', '1',
                 '-f', 'rawvideo',
                 'pipe:1',
             ]
@@ -987,13 +990,16 @@ class ThumbnailGenerator:
                     f'[trailing_bytes: {trailing_byte_count}]'
                 )
 
-            # FFmpeg の出力は単一の bytes なので、各フレームが独立した書き込み可能な配列になるよう copy() する。
+            # スコアリングは読み取り専用なので、FFmpeg の出力を各フレームのビューとして共有する。
             bgr_frames: list[NDArray[np.uint8]] = []
             for frame_index in range(min(decoded_frame_count, expected_frame_count)):
-                frame_start = frame_index * frame_size
-                frame_end = frame_start + frame_size
-                frame = np.frombuffer(process.stdout[frame_start:frame_end], dtype=np.uint8)
-                bgr_frames.append(frame.reshape((scoring_height, scoring_width, 3)).copy())
+                frame = np.frombuffer(
+                    process.stdout,
+                    dtype = np.uint8,
+                    count = frame_size,
+                    offset = frame_index * frame_size,
+                )
+                bgr_frames.append(frame.reshape((scoring_height, scoring_width, 3)))
 
             # 録画末尾が想定より短い場合もタイルレイアウトを崩さないよう、不足分は最後の有効フレームで補う。
             ## 有効フレームが1枚もない場合は上で失敗しているため、ここでは必ず末尾フレームを参照できる。
@@ -1096,6 +1102,7 @@ class ThumbnailGenerator:
                 logging.error(f'{self.file_path}: No video stream found in tsreadex output.')
                 return None
             video_stream = container_for_read.streams.video[0]
+            video_stream.codec_context.thread_count = 1
 
             # I フレームのみデコードする設定（FFmpeg の -skip_frame nointra 相当）
             video_stream.codec_context.skip_frame = 'NONINTRA'
@@ -1358,29 +1365,18 @@ class ThumbnailGenerator:
             tile_width, tile_height = self.TILE_SCALE
             scoring_width, scoring_height = self.SCORING_SCALE
 
-            # SCORING_SCALE と TILE_SCALE が異なる場合はリサイズ
-            ## 縮小前ローパス、LANCZOS4 縮小、クロマモアレ抑制、Yアンシャープを組み合わせた高品質な縮小処理を適用
-            if (tile_width, tile_height) != (scoring_width, scoring_height):
-                resized_frames = [
-                    self.downscaleWithAntiMoire(frame, tile_width, tile_height)
-                    for frame in bgr_frames
-                ]
-            else:
-                resized_frames = bgr_frames
-
-            # OpenCV を用いてタイル化処理を行う
-            rows = []
-            num_cols = self.tile_cols
-            for r in range(tile_rows):
-                row_images = list(resized_frames[r * num_cols: (r + 1) * num_cols])
-                # 最終行が列数に満たない場合、黒画像で埋める
-                if len(row_images) < num_cols:
-                    black_image = np.zeros((tile_height, tile_width, 3), dtype=np.uint8)
-                    while len(row_images) < num_cols:
-                        row_images.append(black_image)
-                row_concat = cv2.hconcat(row_images)
-                rows.append(row_concat)
-            tile_image = cast(NDArray[np.uint8], cv2.vconcat(rows))
+            # 最終行の余白を黒で初期化し、行ごとの中間画像を作らずに最終位置へ直接転送する。
+            # 代表画像は保存済みなので、転送を終えたフレームから順に解放する。
+            tile_image = np.zeros((tile_height * tile_rows, tile_width * self.tile_cols, 3), dtype=np.uint8)
+            while bgr_frames:
+                frame = bgr_frames.pop()
+                row, col = divmod(len(bgr_frames), self.tile_cols)
+                if (tile_width, tile_height) != (scoring_width, scoring_height):
+                    # 縮小前ローパス、LANCZOS4 縮小、クロマモアレ抑制、Yアンシャープを組み合わせる。
+                    frame = self.downscaleWithAntiMoire(frame, tile_width, tile_height)
+                y, x = row * tile_height, col * tile_width
+                tile_image[y:y + tile_height, x:x + tile_width] = frame
+                del frame
 
             # タイル画像を WebP としてエンコードし、ファイルに保存する
             if not self.__encodeTileImageToWebP(tile_image, pathlib.Path(str(self.seekbar_thumbnails_tile_path)), str(self.file_path)):
@@ -1527,13 +1523,8 @@ class ThumbnailGenerator:
             bool: 成功時は True、失敗時は False
         """
 
-        # タイル画像を PNG としてメモリ上にエンコード
-        _, tile_png_data = cv2.imencode('.png', tile_image)
-        if tile_png_data is None:
-            logging.error(f'{log_prefix}: Failed to encode tile image as PNG.')
-            return False
-
-        # FFmpeg でタイル画像を WebP に圧縮保存
+        # BGR のバッファを直接渡し、大きなタイル画像の PNG 圧縮・複製・再デコードを省く。
+        height, width = tile_image.shape[:2]
         # 出力形式を -f webp で明示的に指定することで、.tmp などの拡張子でも正しく出力できる
         preset = 'drawing' if self.face_detection_mode == 'Anime' else 'picture'
         process = subprocess.Popen(
@@ -1541,14 +1532,17 @@ class ThumbnailGenerator:
                 LIBRARY_PATH['FFmpeg'],
                 '-y',
                 '-nostdin',
-                '-f', 'image2pipe',
-                '-codec:v', 'png',
+                '-threads', '1', '-filter_threads', '1',
+                '-f', 'rawvideo',
+                '-pixel_format', 'bgr24',
+                '-video_size', f'{width}x{height}',
                 '-i', 'pipe:0',
+                '-frames:v', '1',
                 '-codec:v', 'webp',
                 '-quality', str(ThumbnailGenerator.WEBP_QUALITY_TILE),
                 '-compression_level', str(ThumbnailGenerator.WEBP_COMPRESSION),
                 '-preset', preset,
-                '-threads', 'auto',
+                '-threads', '1',
                 '-f', 'webp',
                 str(output_path),
             ],
@@ -1559,7 +1553,11 @@ class ThumbnailGenerator:
 
         # FFmpeg プロセスの実行とタイムアウト処理
         try:
-            _, stderr_data = process.communicate(input=tile_png_data.tobytes(), timeout=ThumbnailGenerator.FFMPEG_TIMEOUT)
+            _, stderr_data = process.communicate(
+                # CPython のバイナリパイプは連続したバイトバッファを直接書けるが、型定義は bytes に限定されている。
+                input = memoryview(tile_image).cast('B'),  # pyright: ignore[reportArgumentType]
+                timeout = ThumbnailGenerator.FFMPEG_TIMEOUT,
+            )
         except subprocess.TimeoutExpired:
             # タイムアウトが発生した場合、プロセスを強制終了してパイプをフラッシュ
             process.kill()
@@ -1659,7 +1657,7 @@ class ThumbnailGenerator:
             max_workers = 1,
             mp_context = PROCESS_POOL_CONTEXT,
             # 子プロセス側で CPU / ディスク I/O 優先度を下げ、ライブ視聴や録画の処理を妨げないようにする
-            initializer = LimitWorkerProcessResourcePriority,
+            initializer = ProcessLimiter.limitRecordedAnalysisWorker,
         )
         should_wait_executor = True
         try:

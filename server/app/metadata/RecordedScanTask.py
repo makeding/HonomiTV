@@ -33,7 +33,7 @@ from app.streams.RecordingPlaybackTracker import (
     RecordingPlaybackVideo,
 )
 from app.streams.VideoSegmentPlanner import VideoSegmentPlanner
-from app.utils import ShutdownProcessPoolExecutor
+from app.utils import ShutdownProcessPoolExecutor, SubmitToProcessPoolExecutor
 from app.utils.DriveIOLimiter import DriveIOLimiter
 from app.utils.NotificationService import NotificationManager
 from app.utils.ProcessLimiter import ProcessLimiter
@@ -1427,11 +1427,14 @@ class RecordedScanTask:
                 ## メタデータ解析処理は実装上同期 I/O で実装されており、また CPU-bound な処理のため、別プロセスで実行している
                 ## コンテキストマネージャーはキャンセル時にも子プロセス終了を同期的に待つため、イベントループ上では使わない
                 ## 正常完了時は明示的に待ってクリーンアップし、リクエスト切断時だけ待機なしで解放処理へ進める
-                loop = asyncio.get_running_loop()
-                executor = concurrent.futures.ProcessPoolExecutor(max_workers=1, mp_context=PROCESS_POOL_CONTEXT)
+                executor = concurrent.futures.ProcessPoolExecutor(
+                    max_workers = 1,
+                    mp_context = PROCESS_POOL_CONTEXT,
+                    initializer = ProcessLimiter.limitRecordedAnalysisWorker,
+                )
                 should_wait_executor = True
                 try:
-                    recorded_program = await loop.run_in_executor(executor, analyzer.analyze)
+                    recorded_program = await SubmitToProcessPoolExecutor(executor, analyzer.analyze)
                 except asyncio.CancelledError:
                     should_wait_executor = False
                     await ShutdownProcessPoolExecutor(executor, is_cancelled=True)

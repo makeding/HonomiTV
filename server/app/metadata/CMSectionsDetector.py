@@ -29,6 +29,7 @@ from app.metadata.CMAnalyzer import (
 from app.models.RecordedVideo import RecordedVideo
 from app.utils import ShutdownProcessPoolExecutor, SubmitToProcessPoolExecutor
 from app.utils.HardwareDevice import GetVAAPIHardwareDevices
+from app.utils.ProcessLimiter import ProcessLimiter
 
 
 # 局ロゴの判定モデル: (bbox=(y0, y1, x0, x1), bbox 内を平均0に中心化した平均勾配テンプレート)
@@ -258,7 +259,11 @@ class CMSectionsDetector:
 
         # リクエスト切断時に ProcessPoolExecutor.__exit__() が同期的に子プロセス終了を待つとイベントループが止まるため、
         ## コンテキストマネージャーは使わず、キャンセル時だけ待機なしで終了処理に入る
-        executor = concurrent.futures.ProcessPoolExecutor(max_workers=1, mp_context=PROCESS_POOL_CONTEXT)
+        executor = concurrent.futures.ProcessPoolExecutor(
+            max_workers = 1,
+            mp_context = PROCESS_POOL_CONTEXT,
+            initializer = ProcessLimiter.limitRecordedAnalysisWorker,
+        )
         should_wait_executor = True
         try:
             return await SubmitToProcessPoolExecutor(executor, self._detectWithOpenCV)
@@ -389,6 +394,7 @@ class CMSectionsDetector:
             [
                 LIBRARY_PATH['FFmpeg'],
                 '-hide_banner', '-loglevel', 'error', '-nostdin',
+                '-threads', '1', '-filter_threads', '1',
                 # I フレーム以外はデコードせずに捨てる。
                 ## 局ロゴは GOP 内で不変なので、キーフレームだけで判定しても精度は落ちず、4K などでもデコード量を大幅に削減できる。
                 ## PTS は保持されるため、続く fps フィルタがキーフレームを複製して均一なサンプル列を作る。
@@ -397,6 +403,7 @@ class CMSectionsDetector:
                 '-an', '-sn', '-dn',
                 '-vf', f'fps={sample_fps},scale={self.ANALYSIS_WIDTH}:{self.ANALYSIS_HEIGHT}',
                 '-pix_fmt', 'gray',
+                '-threads', '1',
                 '-f', 'rawvideo',
                 'pipe:1',
             ],
