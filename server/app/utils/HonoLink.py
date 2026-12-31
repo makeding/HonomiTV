@@ -78,6 +78,7 @@ class Host:
         self.expiry_task: asyncio.Task[None] | None = None
         self.ws: aiohttp.ClientWebSocketResponse | None = None
         self.pc: RTCPeerConnection | None = None
+        self.pending_pc: RTCPeerConnection | None = None
         self.binding = ''
         self.peer = ''
         if login is not None and login.honolink_binding:
@@ -128,7 +129,7 @@ class Host:
         )
         await self.receive('ready')
 
-    async def negotiate(self, match: dict[str, Any], pairing: bool) -> asyncio.Event:
+    async def negotiate(self, match: dict[str, Any], pairing: bool) -> None:
         from app.routers.UsersRouter import IssueLogin
 
         cid = match['connection_id']
@@ -178,9 +179,7 @@ class Host:
             self.invitation = None
             self.status.state = 'connected'
             # 宅内での通信は従来の経路を保ち、外出先からの探索を待ち受ける。
-            completed = asyncio.Event()
-            completed.set()
-            return completed
+            return
 
         # 初回は双方で照合が完了してから ICE 候補を交換する。公開側の承認通知とは独立して扱う。
         if pairing:
@@ -208,25 +207,26 @@ class Host:
 
         # 各接続固有の認証済みハンドシェイクを SDP 署名とログインの確認にも結び付ける。
         prefix = f'HonoLink/e2e/1/sdp\n{cipher.context.hex()}\n'
-        pc = self.pc = RTCPeerConnection(RTCConfiguration(iceServers=ICE_SERVERS))
+        pc = self.pending_pc = RTCPeerConnection(RTCConfiguration(iceServers=ICE_SERVERS))
         control: asyncio.Future[RTCDataChannel] = asyncio.get_running_loop().create_future()
         inbox: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
-        disconnected = asyncio.Event()
         token = ''
         streams: set[asyncio.Task[None]] = set()
 
         @pc.on('connectionstatechange')
-        def StateChanged() -> None:
-            if pc.connectionState in ('failed', 'closed'):
-                disconnected.set()
+        async def StateChanged() -> None:
+            if pc.connectionState == 'failed':
+                await pc.close()
+            if pc.connectionState == 'closed' and self.pc is pc:
+                self.pc = None
 
         @pc.on('datachannel')
         def Channel(channel: RTCDataChannel) -> None:
             if channel.label == 'control' and not control.done():
                 channel.on('message', inbox.put_nowait)
-                channel.on('close', disconnected.set)
+                channel.on('close', pc.close)
                 control.set_result(channel)
-            elif token and channel.label in ('http', 'ws'):
+            elif self.pc is pc and token and channel.label in ('http', 'ws'):
                 stream = HonoLinkStream(self.app, channel, token)
                 streams.add(stream.task)
                 stream.task.add_done_callback(streams.discard)
@@ -297,13 +297,15 @@ class Host:
             raise ValueError('revoked')
         token = credential
         dc.send(json.dumps({'type': 'connected', 'token': token, 'user_id': user.id, 'user_name': user.name}))
+        # 新しい相手の端末鍵とログインの両方を確認するまで、視聴中の接続は維持する。
+        previous = self.pc
+        self.pc = pc
+        self.pending_pc = None
         self.status.state = 'connected'
         if pairing:
             asyncio.get_running_loop().call_later(60, ATTEMPTS.pop, self.status.id, None)
-        # 直接接続の確立後はシグナリングの切断で視聴を中断しない。
-        assert self.ws is not None
-        await self.ws.close()
-        return disconnected
+        if previous is not None:
+            await previous.close()
 
     async def saveBinding(self, login: LoginSession) -> None:
         record = json.dumps({'session': self.binding, 'peer': self.peer, 'key': Encode(self.key.private_bytes_raw())})
@@ -334,27 +336,31 @@ class Host:
                                 await self.connect(client)
                                 await self.send('claim', pin=pin)
                                 match = await self.receive('matched')
-                                disconnected = await self.negotiate(match, True)
+                                await self.negotiate(match, True)
                             pin = None
                         else:
                             await self.connect(client)
-                            disconnected = await self.negotiate(await self.receive('found'), False)
-                        await disconnected.wait()
+                            await self.negotiate(await self.receive('found'), False)
                     except NETWORK_ERRORS as ex:
                         if pin is not None or self.invitation is not None:
                             self.status.error = 'rate_limited' if str(ex) == 'rate_limited' else 'connection_failed'
                             self.status.state = 'failed'
                             return
-                        # 許可された端末の待ち受けだけを再開する。
-                        await asyncio.sleep(5)
+                    else:
+                        # 直結中も次の再接続を待ち受ける。
+                        continue
                     finally:
-                        if self.pc is not None:
-                            await self.pc.close()
-                            self.pc = None
+                        if self.pending_pc is not None:
+                            await self.pending_pc.close()
+                            self.pending_pc = None
                         if self.ws is not None:
                             await self.ws.close()
                             self.ws = None
+                    await asyncio.sleep(5)
         finally:
+            if self.pc is not None:
+                await self.pc.close()
+                self.pc = None
             if self.invitation is not None and not self.invitation.done():
                 self.invitation.set_exception(ConnectionError('HonoLink unavailable'))
             if self.login and ONLINE.get(self.login.id) is self:

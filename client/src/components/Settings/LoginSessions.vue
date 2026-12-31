@@ -1,31 +1,23 @@
 <template>
-    <section class="settings__item sessions" aria-labelledby="sessions-title">
-        <div class="sessions__heading">
-            <h3 id="sessions-title" class="settings__item-heading">ログイン中の端末</h3>
-            <v-btn class="sessions__refresh" variant="text" size="small" :loading="loading" :disabled="removing" @click="refresh">
-                <Icon icon="fluent:arrow-clockwise-20-regular" width="18" class="mr-1" />更新
-            </v-btn>
-        </div>
-        <div class="settings__item-label">
-            使わなくなった端末をログアウトできます。更新前のログインは次のアクセス時に表示されます。
-        </div>
+    <section class="settings__item" aria-labelledby="honolink-title">
         <div class="sessions__link-setting" :class="{'sessions__link-setting--enabled': linkEnabled === true}">
             <div class="sessions__link-icon" :class="{'sessions__link-icon--enabled': linkEnabled === true}">
                 <Icon icon="fluent:link-20-regular" width="22" />
             </div>
             <div class="sessions__link-info">
                 <div class="sessions__link-title">
-                    <strong>HonoLink で外出先から接続</strong>
+                    <h3 id="honolink-title">HonoLink で外出先から接続</h3>
                     <span v-if="linkEnabled === true" class="sessions__badge sessions__badge--honolink">有効</span>
                     <span v-else-if="linkEnabled === false" class="sessions__badge sessions__badge--muted">オフ</span>
                 </div>
                 <p class="sessions__link-desc">
-                    {{linkEnabled === null ? '設定を取得できません。「更新」で再試行してください。' :
+                    {{linkEnabled === null ? (loading ? '読み込み中…' : '設定を取得できません。') :
                         linkEnabled ? '外出先からでもルーター設定なしで自宅のライブや録画を視聴できます。宅内でログイン済みの端末は、Honorebi の「HonoLink」から有効にできます。' :
                             isAdmin ? '外出先からでもルーター設定なしで自宅のライブや録画を視聴できる機能です。現在はサーバー全体でオフになっています。' : '現在オフになっています。利用するにはサーバー管理者に有効化を依頼してください。'}}
                 </p>
             </div>
-            <v-switch v-if="isAdmin" aria-label="HonoLink" color="primary" hide-details inset
+            <v-btn v-if="linkEnabled === null && !loading" variant="text" size="small" @click="refresh">再試行</v-btn>
+            <v-switch v-else-if="isAdmin" aria-label="HonoLink" color="primary" hide-details inset
                 :model-value="linkEnabled === true" :disabled="linkEnabled === null || switching || loading"
                 @click.prevent="changeLinkSetting" @keydown.space.prevent="changeLinkSetting" />
         </div>
@@ -44,10 +36,10 @@
                     <div class="sessions-disclaimer__box mt-4">
                         <div class="sessions-disclaimer__box-heading">
                             <Icon icon="fluent:info-20-regular" width="17" />
-                            <span>免責事項</span>
+                            <span>ご利用にあたって</span>
                         </div>
                         <p class="sessions-disclaimer__box-text">
-                            HonoLink は huggy が無償で提供するサービスです。接続や可用性は保証されず、予告なく変更・停止・終了する場合があります。利用により生じた損害について責任を負いかねます。
+                            HonoLink は huggy が無償で提供している機能です。通信環境によって接続の速度や可否が異なる場合があり、予告なく仕様変更・一時停止・提供終了となることがあります。ご利用に伴う損害については責任を負いかねますので、あらかじめご了承ください。
                         </p>
                     </div>
                 </v-card-text>
@@ -57,12 +49,24 @@
                         <Icon icon="fluent:dismiss-16-filled" width="18" /><span class="ml-1">キャンセル</span>
                     </v-btn>
                     <v-btn variant="flat" height="42" class="px-4 sessions-disclaimer__confirm" color="secondary" :loading="switching" @click="setLinkEnabled(true)">
-                        <Icon icon="fluent:checkmark-20-regular" width="18" /><span class="ml-1">同意して有効化</span>
+                        <Icon icon="fluent:checkmark-20-regular" width="18" /><span class="ml-1">確認して有効化</span>
                     </v-btn>
                 </v-card-actions>
             </v-card>
         </v-dialog>
 
+    </section>
+    <v-divider class="mt-6" />
+    <section class="settings__item sessions mt-6" aria-labelledby="sessions-title">
+        <div class="sessions__heading">
+            <h3 id="sessions-title" class="settings__item-heading">ログイン中の端末</h3>
+            <v-btn class="sessions__refresh" variant="text" size="small" :loading="loading" :disabled="removing" @click="refresh">
+                <Icon icon="fluent:arrow-clockwise-20-regular" width="18" class="mr-1" />更新
+            </v-btn>
+        </div>
+        <div class="settings__item-label">
+            使わなくなった端末をログアウトできます。更新前のログインは次のアクセス時に表示されます。
+        </div>
         <div v-if="sessions === null" class="sessions__state" role="status">
             <v-progress-circular v-if="loading" indeterminate color="primary" size="24" width="2.5" />
             <Icon v-else icon="fluent:error-circle-20-regular" width="22" class="text-error-lighten-1" />
@@ -245,7 +249,6 @@ onMounted(refresh);
     display: flex;
     align-items: center;
     gap: 14px;
-    margin-top: 14px;
     padding: 14px 16px;
     border-radius: 11px;
     background: rgb(var(--v-theme-background-lighten-2));
@@ -297,7 +300,8 @@ onMounted(refresh);
     flex-wrap: wrap;
     gap: 6px 8px;
 
-    strong {
+    h3 {
+        margin: 0;
         font-size: 14.5px;
         font-weight: 700;
         color: rgb(var(--v-theme-text));

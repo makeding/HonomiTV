@@ -2,6 +2,13 @@
 
 ## HonoLink (explicit remote access)
 
+After a direct connection opens, the host immediately resumes discovery for
+that binding. Keep the current peer serving requests until a replacement has
+passed the pinned-key handshake, signed SDP and login checks on its own direct
+channel. A failed replacement or signaling outage must not drop the current
+peer. Revoking a login or disabling HonoLink closes both the active and pending
+connections.
+
 Both names serve the same rendezvous instance. Try wss://hono.fleth.link/v1/pair first; use wss://honolink-api.huggy.moe/v1/pair only if the WebSocket transport cannot open. Do not duplicate a PIN, binding or authorization request on the other hostname.
 
 The server-wide HonoLink switch defaults to off. GET /api/users/me/honolink-settings reports enabled to signed-in users. Only administrators can PUT enabled; enabling requires explicit disclaimer acceptance. Persist opt-in in the server data directory. Turning it off stops all listeners, requests and channels, preserving logins and bindings. Enabling restores only valid bindings. The switch is independent of the device capability and the login's honolink_enabled binding flag.
