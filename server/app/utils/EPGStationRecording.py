@@ -733,12 +733,15 @@ class EPGStationRecording:
         """
 
         EPGStationRecording.validateSearchCondition(condition)
-        option: dict[str, Any] = {'keyword': condition.keyword, 'ignoreKeyword': condition.exclude_keyword, 'keyCS': condition.is_case_sensitive,
+        option: dict[str, Any] = {'keyword': condition.keyword, 'keyCS': condition.is_case_sensitive,
                                   'keyRegExp': condition.is_regex_search_enabled, 'name': True, 'description': not condition.is_title_only,
                                   'extended': not condition.is_title_only, 'isFree': condition.broadcast_type == 'FreeOnly',
                                   'ignoreName': True, 'ignoreDescription': not condition.is_title_only,
                                   'ignoreExtended': not condition.is_title_only, 'ignoreKeyCS': condition.is_case_sensitive,
                                   'ignoreKeyRegExp': condition.is_regex_search_enabled}
+        # EPGStation は空文字も除外対象として検索するため、除外語がある場合だけ送る。
+        if condition.exclude_keyword:
+            option['ignoreKeyword'] = condition.exclude_keyword
         if condition.duration_range_min is not None:
             option['durationMin'] = condition.duration_range_min * 60
         if condition.duration_range_max is not None:
@@ -784,7 +787,10 @@ class EPGStationRecording:
         if requested.keyword != current.keyword:
             native['keyword'] = requested.keyword
         if requested.exclude_keyword != current.exclude_keyword:
-            native['ignoreKeyword'] = requested.exclude_keyword
+            if requested.exclude_keyword:
+                native['ignoreKeyword'] = requested.exclude_keyword
+            else:
+                native.pop('ignoreKeyword', None)
             native['ignoreName'] = True
             native['ignoreDescription'] = not requested.is_title_only
             native['ignoreExtended'] = not requested.is_title_only
