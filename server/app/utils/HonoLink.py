@@ -208,13 +208,15 @@ class Host:
         # 各接続固有の認証済みハンドシェイクを SDP 署名とログインの確認にも結び付ける。
         prefix = f'HonoLink/e2e/1/sdp\n{cipher.context.hex()}\n'
         pc = self.pending_pc = RTCPeerConnection(RTCConfiguration(iceServers=ICE_SERVERS))
-        control: asyncio.Future[RTCDataChannel] = asyncio.get_running_loop().create_future()
+        control: asyncio.Future[RTCDataChannel | None] = asyncio.get_running_loop().create_future()
         inbox: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
         token = ''
         streams: set[asyncio.Task[None]] = set()
 
         @pc.on('connectionstatechange')
         async def StateChanged() -> None:
+            if pc.connectionState in ('failed', 'closed') and not control.done():
+                control.set_result(None)
             if pc.connectionState == 'failed':
                 await pc.close()
             if pc.connectionState == 'closed' and self.pc is pc:
@@ -247,7 +249,17 @@ class Host:
             answer = local.sdp
             signature = self.key.sign((prefix + 'answer\n' + answer).encode())
             await SendSignal('answer', sdp=answer, signature=Encode(signature))
-            dc = await control
+            # 接続前に相手が ICE を打ち切った場合、次の探索を 45 秒の期限まで塞がない。
+            # 開通後はシグナリングの切断を既存の直結へ伝播させない。
+            closed = asyncio.create_task(self.receive('close'))
+            try:
+                await asyncio.wait((control, closed), return_when=asyncio.FIRST_COMPLETED)
+                dc = control.result() if control.done() else None
+                if dc is None:
+                    raise ConnectionAbortedError('ice_disconnected')
+            finally:
+                closed.cancel()
+                await asyncio.gather(closed, return_exceptions=True)
             hello = json.loads(await inbox.get())
             if hello['type'] != 'hello' or 'honolink' not in hello.get('capabilities', []):
                 raise ValueError('capability')
@@ -346,6 +358,8 @@ class Host:
                             self.status.error = 'rate_limited' if str(ex) == 'rate_limited' else 'connection_failed'
                             self.status.state = 'failed'
                             return
+                        if self.pending_pc is not None and isinstance(ex, ConnectionAbortedError):
+                            continue
                     else:
                         # 直結中も次の再接続を待ち受ける。
                         continue

@@ -75,9 +75,6 @@ class VideoStreamSegment:
     encode_status: Literal['Pending', 'Encoding', 'Completed']
     # HLS セグメントのエンコード済み MPEG-TS データが返る asyncio.Future
     encoded_segment_ts_future: asyncio.Future[bytes]
-    # HLS セグメントのエンコード済み MPEG-TS データが既にクライアントによって読み取られているかを表すフラグ
-    ## このフラグが True の VideoStreamSegment は、メモリ節約のため順に破棄される (readed と意図的に過去形にしている)
-    is_encoded_segment_ts_future_readed: bool = False
 
     async def resetState(self) -> None:
         """
@@ -92,7 +89,6 @@ class VideoStreamSegment:
         # 新しい Future は、現在実行中のイベントループに明示的に紐付けて再初期化する
         ## これにより「イベントループ上で呼び出す前提」がコード上でも明確になる
         self.encoded_segment_ts_future = asyncio.get_running_loop().create_future()
-        self.is_encoded_segment_ts_future_readed = False
 
 
 class VideoStream:
@@ -102,8 +98,9 @@ class VideoStream:
     # この時間が経過すると、録画視聴セッションのインスタンスは自動的に破棄される
     SESSION_TIMEOUT: ClassVar[float] = float(10)  # 10 秒
 
-    # 一度でも読み取られた HLS セグメントの最大保持数
-    MAX_READED_SEGMENTS: ClassVar[int] = 10
+    # 要求位置を含めて直近 10 本を保持し、その先は 2 本まで先読みする。
+    SEGMENT_HISTORY: ClassVar[int] = 10
+    SEGMENT_PREFETCH: ClassVar[int] = 2
 
     # 同一視聴セッションで同時に処理するセグメントリクエストの最大数
     ## hls.js は manifest 更新直後に現在セグメントと次セグメント、さらに再試行分を並行して投げることがある。
@@ -170,6 +167,9 @@ class VideoStream:
 
             # HLS セグメントを格納するリスト
             instance._segments = []
+            # 同じエンコーダーに対する最も先の要求位置。再送や副音声の重複要求は同じ枠を使う。
+            instance._requested_sequence = -1
+            instance._segment_requested = asyncio.Event()
 
             # HLS（オリジナル）で複数の中断録画を繋ぐ場合にだけ使う仮想入力時間軸
             ## 原始 TLV の直通経路は単一ファイルのまま維持し、ここには登録しない
@@ -283,6 +283,8 @@ class VideoStream:
         self.encoding_options: StreamEncodingOptions
         self._segment_duration_seconds: float
         self._segments: list[VideoStreamSegment]
+        self._requested_sequence: int
+        self._segment_requested: asyncio.Event
         self._segment_map_by_sequence: dict[int, SegmentMapEntry]
         self._ts_stream_info: TSStreamInfo | None
         self._ts_source_base_dts: int | None
@@ -1073,6 +1075,30 @@ class VideoStream:
             logging.warning(f'{self.log_prefix} Failed to save segment map entries:', exc_info=ex)
 
 
+    async def waitForEncodingWindow(self, sequence: int) -> None:
+        """
+        次の分割位置で先読み枠が空くまで待機し、再生位置から離れたデータを解放する。
+
+        Args:
+            sequence (int): 次にエンコードするセグメント番号
+
+        Returns:
+            None
+        """
+
+        while sequence > self._requested_sequence + self.SEGMENT_PREFETCH:
+            self._segment_requested.clear()
+            await self._segment_requested.wait()
+            # シーク前のタスクは新しいセッションの要求を待たず、終了処理へ進む。
+            if self._is_destroyed or self._video_encoding_task_ref is not asyncio.current_task():
+                return
+
+        # 読み飛ばした未取得分も含め、エンコーダーが進むたびに保持範囲を 1 本ずつ移動する。
+        expired = sequence - self.SEGMENT_PREFETCH - self.SEGMENT_HISTORY
+        if expired >= 0 and self._segments[expired].encode_status == 'Completed':
+            await self._segments[expired].resetState()
+
+
     async def getSegment(
         self,
         segment_sequence: int,
@@ -1147,6 +1173,11 @@ class VideoStream:
                     if segment.encode_status == 'Pending':
                         await self.__startVideoEncodingTask(segment_sequence)
 
+            # キャッシュ済みのセグメントへの要求でも、次の先読みを許可する。
+            if segment_sequence > self._requested_sequence:
+                self._requested_sequence = segment_sequence
+                self._segment_requested.set()
+
             # seek / destroy 中の Future 交換と異なり、空データの正常完了はエンコーダー失敗として応答へ伝える。
             segment_future = segment.encoded_segment_ts_future
             encoded_segment_ts = await asyncio.shield(segment_future)
@@ -1189,15 +1220,6 @@ class VideoStream:
             result_segment_ts = encoded_segment_ts
             if audio == 'secondary':
                 result_segment_ts = TSSecondaryAudioExtractor.extract(encoded_segment_ts)
-            segment.is_encoded_segment_ts_future_readed = True
-
-            # 読み取り済みのセグメントが MAX_READED_SEGMENTS 個以上ある場合、一番古いセグメントのデータを初期化する
-            readed_segments = [s for s in self._segments if s.is_encoded_segment_ts_future_readed]
-            if len(readed_segments) >= self.MAX_READED_SEGMENTS:
-                # 一番古いセグメントを取得し、状態をリセットする
-                oldest_segment = readed_segments[0]
-                await oldest_segment.resetState()
-                logging.info(f'{self.log_prefix}[Segment {oldest_segment.sequence_index}] Reset segment data to free memory.')
 
             return result_segment_ts
         finally:
@@ -1265,6 +1287,8 @@ class VideoStream:
 
         # 新しいエンコードタスクのインスタンスを初期化
         ## エンコードタスクは基本使い回せないので、再度新しく初期化する
+        # 後方シークでは先読み枠も要求位置まで戻す。DTS ラップ回避の開始位置とは区別する。
+        self._requested_sequence = segment_sequence
         self._video_encoding_task = VideoEncodingTask(self)
 
         # 新しいエンコードタスクを開始
@@ -1288,6 +1312,7 @@ class VideoStream:
 
         # 現在実行中のエンコードタスクをキャンセルする
         self._video_encoding_task.cancel()
+        self._segment_requested.set()
 
         # この時点で既にエンコードタスクが実行中でない場合は何もしない
         if self._video_encoding_task_ref is None:

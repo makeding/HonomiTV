@@ -1333,9 +1333,9 @@ class VideoEncodingTask:
                 yield_packet_count = 0
                 # セグメント境界をランダムアクセスフレームに合わせるためのフラグ
                 is_split_pending = False
-                # 仮想時間軸上で入力ファイルが切り替わる地点に到達したことを、
-                # PES パーサーの内側から TS 読み取りループへ伝えるためのフラグ
-                is_reached_virtual_source_boundary = False
+                # 最終セグメントまたは仮想時間軸上の入力切り替えを TS 読み取りループへ伝える。
+                # セグメント一覧のスナップショットは分割時だけ取得する。
+                is_reached_source_end = False
 
                 # PTS/DTS の 33bit ラップアラウンドを展開して、DB に保存されている ffprobe の単調増加 DTS に合わせる
                 ## ffmpeg/ffprobe は 2^33 を超えた場合も内部的に単調増加の DTS として扱うため、
@@ -1529,7 +1529,9 @@ class VideoEncodingTask:
                                     current_sequence += 1
 
                                     # 最終セグメントの場合はループを抜ける
-                                    if current_sequence >= len(self.video_stream.segments):
+                                    segments = self.video_stream.segments
+                                    if current_sequence >= len(segments):
+                                        is_reached_source_end = True
                                         # 最終セグメント完了時は残りのキーフレーム情報をまとめて保存する
                                         await FlushCollectedSegmentMap()
                                         logging.info(f'{self.video_stream.log_prefix} Reached the final segment.')
@@ -1537,12 +1539,12 @@ class VideoEncodingTask:
 
                                     # MMT/TLV の別ファイルや欠落区間へ到達したら、現在の FFmpeg はここで終了する。
                                     ## 次のセグメント要求で新しい tlvdemux を起動し、HLS の discontinuity と対応する。
-                                    next_segment = self.video_stream.segments[current_sequence]
+                                    next_segment = segments[current_sequence]
                                     if (
                                         next_segment.is_gap is True or
                                         next_segment.source_recorded_program_id != current_segment.source_recorded_program_id
                                     ):
-                                        is_reached_virtual_source_boundary = True
+                                        is_reached_source_end = True
                                         await FlushCollectedSegmentMap()
                                         logging.info(
                                             f'{self.video_stream.log_prefix} Reached a virtual source boundary. '
@@ -1552,11 +1554,19 @@ class VideoEncodingTask:
 
                                     # 新しいセグメント用のデータと状態を初期化
                                     ## ここで encoded_segment は空の bytearray にリセットされる
-                                    logging.info(f'{self.video_stream.log_prefix}[Segment {current_sequence}] Encoding...')
-                                    current_segment = self.video_stream.segments[current_sequence]
+                                    current_segment = next_segment
                                     current_segment.encode_status = 'Encoding'
                                     encoded_segment = bytearray()
                                     is_split_pending = False
+                                    # 次のセグメントを予約してから stdout の読み取りを止め、入力側まで背圧を伝える。
+                                    # 待機中の同じ番号への要求はこのタスクを再利用する。
+                                    if not self._is_cancelled:
+                                        await self.video_stream.waitForEncodingWindow(current_sequence)
+                                    if self._is_cancelled:
+                                        break
+                                    # 視聴者の一時停止はエンコーダーの応答タイムアウトから除外する。
+                                    last_read_time = asyncio.get_running_loop().time()
+                                    logging.info(f'{self.video_stream.log_prefix}[Segment {current_sequence}] Encoding...')
                                     # セグメント切り替えのタイミングで、蓄積されたキーフレーム情報の保存を試みる
                                     ## バッチ閾値に達していなければ何もせずに返る
                                     await FlushCollectedSegmentMap()
@@ -1599,10 +1609,7 @@ class VideoEncodingTask:
                         await asyncio.sleep(0)
 
                     # 最終セグメントの場合はループを抜ける
-                    if (
-                        current_sequence >= len(self.video_stream.segments) or
-                        is_reached_virtual_source_boundary is True
-                    ):
+                    if is_reached_source_end:
                         break
 
                 # エンコーダープロセスを終了
