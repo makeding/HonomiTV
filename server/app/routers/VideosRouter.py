@@ -425,7 +425,7 @@ async def ApplyRecordingPlaybackSnapshot(
     録画中番組のレスポンスへ、実際のメディア進行状況を反映する
 
     DB に保存された初回解析時点の値は変更せず、API レスポンス上の録画時間・ファイル情報だけを更新する。
-    MPEG-TS の PCR / DTS を取得できた場合だけ duration を伸ばし、未対応コンテナを壁時計時刻で推測しない。
+    MPEG-TS の PCR / DTS または MMT/TLV の MPU 配送時刻から duration を更新する。
 
     Args:
         recorded_program (RecordedProgram | schemas.RecordedProgram): API へ返す録画番組情報

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import ClassVar, Literal, Protocol, cast
 
 from app import logging
+from app.metadata.MMTSInfoAnalyzer import MMTSInfoAnalyzer
 from app.models.RecordedProgram import RecordedProgram
 from app.utils.TSKeyFrameSeeker import TSKeyFrameSeeker, TSStreamInfo
 
@@ -39,7 +40,7 @@ class RecordingPlaybackSnapshot:
     stream_info: TSStreamInfo | None
     # 録画先頭キーフレームの DTS (90kHz)
     source_base_dts: int | None
-    # メディア内の PCR / DTS に基づく再生時間を取得できたかどうか
+    # メディア内の PCR / DTS または MPU 配送時刻に基づく再生時間を取得できたかどうか
     ## True の場合だけ、available_duration_seconds を録画中の動的な再生時間として公開できる。
     is_timeline_ready: bool
     # DB の初期時長を一時的な解析失敗時の下限として使えるかどうか
@@ -84,7 +85,7 @@ class RecordingPlaybackTracker:
         # ログや初期値のため、録画番組 ID と録画動画 ID を保持する
         self._recorded_program_id = recorded_program_id
         self._recorded_video_id = recorded_video.id
-        # 追っかけ再生 v1 は MPEG-TS を対象にするが、コンテナ判定は呼び出し側から見えるようここにも保持する
+        # refresh() で録画形式に対応する時刻解析を選択する。
         self._container_format = recorded_video.container_format
         # DB 側で最後に分かっている録画時間を保持する
         ## PCR の読み取りに失敗した瞬間でも、プレイリストをゼロに戻さないための下限として使う。
@@ -297,7 +298,7 @@ class RecordingPlaybackTracker:
                     fallback_is_timeline_ready = False
                 self._file_identity = file_identity
 
-                # v1 は MPEG-TS の PCR から追っかけ再生可能範囲を推定する。
+                # MPEG-TS の PCR から追っかけ再生可能範囲を推定する。
                 ## MP4 は moov が録画完了まで確定しないケースが多いため、DB にある既知の長さ以上へは伸ばさない。
                 if self._container_format == 'MPEG-TS':
                     if self._stream_info is None:
@@ -327,6 +328,20 @@ class RecordingPlaybackTracker:
                             self._initial_duration_seconds,
                         )
                         is_timeline_ready = True
+                elif self._container_format == 'MMT/TLV':
+                    recording_time = await asyncio.to_thread(
+                        MMTSInfoAnalyzer.probeRecordingTime,
+                        self._file_path,
+                        file_stat.st_size,
+                    )
+                    if recording_time is not None:
+                        # 初回の DB 値には番組予定尺が入る場合があるため、実測値同士でのみ単調増加を保証する。
+                        start_time, end_time = recording_time
+                        measured_duration = (end_time - start_time).total_seconds()
+                        if is_timeline_ready is True:
+                            measured_duration = max(available_duration_seconds, measured_duration)
+                        available_duration_seconds = measured_duration
+                        is_timeline_ready = True
 
                 self._snapshot = RecordingPlaybackSnapshot(
                     file_size = file_stat.st_size,
@@ -347,10 +362,7 @@ class RecordingPlaybackTracker:
                 self._snapshot = RecordingPlaybackSnapshot(
                     file_size = fallback_file_size,
                     file_modified_at = fallback_file_modified_at,
-                    available_duration_seconds = max(
-                        fallback_duration_seconds,
-                        self._initial_duration_seconds,
-                    ),
+                    available_duration_seconds = fallback_duration_seconds,
                     stream_info = self._stream_info,
                     source_base_dts = self._source_base_dts,
                     is_timeline_ready = fallback_is_timeline_ready,

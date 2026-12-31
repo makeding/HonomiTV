@@ -649,12 +649,11 @@ class VideoStream:
         if self._ts_source_base_dts is None and snapshot.source_base_dts is not None:
             self._ts_source_base_dts = snapshot.source_base_dts
 
-        # 現時点でメディア内時刻を継続追跡できるのは MPEG-TS だけ。
-        ## MPEG-4 / MMT/TLV は DB の既知 duration を維持し、ファイルサイズや壁時計から再生可能時刻を推測しない。
-        if recorded_video.container_format != 'MPEG-TS':
+        # MPEG-4 は DB の既知 duration を維持する。
+        if recorded_video.container_format == 'MPEG-4':
             return playlist_duration_seconds
 
-        # tracker の推定値は「末尾 PCR までは読めそう」という値であり、HLS セグメントとして安定して配れる境界とは限らない。
+        # 末尾の PCR や MPU 配送時刻は、HLS セグメントとして安定して配れる境界とは限らない。
         ## 追いかけ再生では後端 playlist を常に 2 セグメント分遅らせ、書き込み中の末尾へ到達しないようにする。
         recording_playlist_duration_seconds = (
             snapshot.available_duration_seconds

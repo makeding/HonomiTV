@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -191,6 +192,57 @@ class MMTSInfoAnalyzer:
                 return True
         return False
 
+    @classmethod
+    def probeRecordingTime(cls, file_path: Path, file_size: int) -> tuple[datetime, datetime] | None:
+        """
+        BS4K の先頭・末尾の MPU 配送時刻を放送 NTP で絶対時刻に展開する。
+
+        Args:
+            file_path (Path): 録画ファイル
+            file_size (int): 追記中でも今回の読み取り対象とするサイズ
+
+        Returns:
+            tuple[datetime, datetime] | None: 収録範囲。両端の時刻が揃うまでは None
+        """
+
+        # BS4K の IPv6 / UDP (宛先ポート 123) の NTP パケットは約 33 ms ごとに届く。
+        # 先頭・末尾それぞれの近傍で基準時刻を取得し、長時間録画の short NTP 周回を解決する。
+        window_size = min(file_size, 512 * 1024)
+        times: list[datetime] = []
+        with file_path.open('rb') as file:
+            for offset in (0, file_size - window_size):
+                file.seek(offset)
+                data = file.read(window_size)
+                ntp = re.search(
+                    rb'\x7f\x02\x00\x60'                 # IPv6 TLV、ペイロード 96 バイト
+                    rb'[\x60-\x6f]...\x00\x38\x11.{33}'  # IPv6、UDP 56 バイト
+                    rb'..\x00\x7b\x00\x38..'             # UDP、宛先ポート 123
+                    rb'.{40}(.{8})',                      # NTP transmit timestamp
+                    data,
+                    re.DOTALL,
+                )
+                if ntp is None:
+                    return None
+                reference = int.from_bytes(ntp[1], 'big') / (1 << 32)
+
+                # 書き込み途中の TLV は除外し、完全に届いた MPU の MMTP ヘッダーだけを採用する。
+                timestamp = None
+                for packet in cls.__iterTLVCompressedIPPayloads(data):
+                    if len(packet) < 12 or packet[1] & 0x3F != cls.MMTP_PAYLOAD_TYPE_MPU:
+                        continue
+                    timestamp = int.from_bytes(packet[4:8], 'big') / (1 << 16)
+                    if len(times) == 0:
+                        break
+                if timestamp is None:
+                    return None
+                # MMTP delivery_timestamp は NTP 秒の下位 16 ビットと小数部 16 ビット。
+                seconds = timestamp + round((reference - timestamp) / 65536) * 65536
+                times.append(datetime.fromtimestamp(seconds - 2208988800, JST))
+
+        if times[1] <= times[0]:
+            return None
+        return (times[0], times[1])
+
     def analyze(self, file_hash: str, file_size: int, file_created_at: datetime, file_modified_at: datetime) -> schemas.RecordedProgram | None:
         """
         MMT/TLV 録画ファイルから録画番組メタデータを解析する
@@ -229,11 +281,13 @@ class MMTSInfoAnalyzer:
             logging.warning(f'{self.file_path}: MMT/TLV event information was not found.')
             return None
 
-        recording_time = self.__analyzeRecordingTime(tables)
+        recording_time = self.probeRecordingTime(self.file_path, file_size)
+        if recording_time is None:
+            recording_time = self.__analyzeRecordingTime(tables)
         event = self.__selectBestEvent(events, file_modified_at, recording_time)
         event_end_time = event.start_time + timedelta(seconds=event.duration)
 
-        # MH-TOT の先頭・末尾時刻を取得できた場合は、EPG 上の番組時間ではなく実際に収録された範囲を動画の時長とする。
+        # MPU または MH-TOT の先頭・末尾時刻を取得できた場合は、実際に収録された範囲を動画の時長とする。
         ## 番組の途中で録画が終了したファイルに MH-EIT の番組時長を流用すると、一覧表示やシーク位置が実ファイルより長くなる。
         if recording_time is not None:
             recording_start_time, recording_end_time = recording_time
@@ -395,6 +449,10 @@ class MMTSInfoAnalyzer:
                 offset += 1
                 continue
 
+            # 解析窓の先頭が TLV の途中なら、次の同期バイトも確認してペイロード中の 0x7F を読み飛ばす。
+            if packet_end < len(data) and data[packet_end] != cls.TLV_SYNC_BYTE:
+                offset += 1
+                continue
             payload = data[offset + 4:packet_end]
             offset = packet_end
             if packet_type != cls.TLV_PACKET_TYPE_COMPRESSED_IP:
@@ -518,12 +576,13 @@ class MMTSInfoAnalyzer:
             )
             return []
 
-        # 中間・最終フラグメントは packet_sequence_number と fragment_counter が連続する場合だけ連結する。
+        # BS朝日 4K などでは全断片の fragment_counter が 0 のため、連続性は packet_sequence_number で確認する。
+        # カウントダウンを送る局では従来どおり残り断片数も照合する。
         fragment = fragments.get(packet_id)
         if fragment is None:
             return []
         expected_sequence_number = (fragment.packet_sequence_number + 1) & 0xFFFFFFFF
-        expected_fragment_counter = (fragment.fragment_counter - 1) & 0xFF
+        expected_fragment_counter = max(fragment.fragment_counter - 1, 0)
         if packet_sequence_number != expected_sequence_number or fragment_counter != expected_fragment_counter:
             fragments.pop(packet_id, None)
             return []
@@ -947,13 +1006,13 @@ class MMTSInfoAnalyzer:
         Args:
             events (list[_MMTSEvent]): 番組候補一覧
             file_modified_at (datetime): ファイル更新日時
-            recording_time (tuple[datetime, datetime] | None): MH-TOT から復元した録画開始・終了時刻
+            recording_time (tuple[datetime, datetime] | None): 放送時刻から復元した録画開始・終了時刻
 
         Returns:
             _MMTSEvent: 選択した番組情報
         """
 
-        # MH-TOT は放送波に含まれる実時刻なので、録画時間と最も長く重なる EIT 候補を最優先する。
+        # 放送波から得た録画時間と最も長く重なる EIT 候補を最優先する。
         if recording_time is not None:
             recording_start_time, recording_end_time = recording_time
             recording_duration = (recording_end_time - recording_start_time).total_seconds()
@@ -961,7 +1020,7 @@ class MMTSInfoAnalyzer:
 
             def ScoreByRecordingTime(event: _MMTSEvent) -> tuple[float, int, int, float]:
                 """
-                MH-TOT の録画時間との重なりで番組候補を評価する
+                録画時間との重なりで番組候補を評価する
 
                 Args:
                     event (_MMTSEvent): 評価対象の番組候補
@@ -984,7 +1043,7 @@ class MMTSInfoAnalyzer:
             overlap_seconds = ScoreByRecordingTime(selected_event)[0]
             if overlap_seconds > 0:
                 logging.info(
-                    f'{self.file_path}: Selected MMT/TLV event by MH-TOT recording time. '
+                    f'{self.file_path}: Selected MMT/TLV event by broadcast recording time. '
                     f'[recording_start_time: {recording_start_time}, recording_end_time: {recording_end_time}, '
                     f'overlap_seconds: {overlap_seconds:.1f}, event_id: {selected_event.event_id}, '
                     f'title: {selected_event.title}]'

@@ -78,9 +78,9 @@ class RecordingPlaybackProgressTest(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_unsupported_container_keeps_initial_duration_without_media_time_claim(self) -> None:
-        """MMT/TLV はファイル増加を時長へ換算せず、未対応であることを明示する。"""
+        """MPEG-4 はファイル増加を時長へ換算せず、未対応であることを明示する。"""
 
-        recorded_video = self.createRecordedVideo(container_format='MMT/TLV', duration=75.0)
+        recorded_video = self.createRecordedVideo(container_format='MPEG-4', duration=75.0)
         tracker = RecordingPlaybackTracker(1, recorded_video)
 
         with (
@@ -231,6 +231,9 @@ class RecordingPlaybackProgressTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(RecordingPlaybackTracker, 'getOrCreate', AsyncMock(return_value=tracker)):
             playlist_duration = await video_stream._VideoStream__getPlaylistDuration()
+            recorded_video.container_format = 'MMT/TLV'
+            mmt_playlist_duration = await video_stream._VideoStream__getPlaylistDuration()
+            recorded_video.container_format = 'MPEG-TS'
 
             # 差し替え後の再解析がまだ終わっていない場合は、DB の旧 600 秒を安全境界へ戻さない。
             tracker.getSnapshot = lambda: RecordingPlaybackSnapshot(
@@ -246,6 +249,7 @@ class RecordingPlaybackProgressTest(unittest.IsolatedAsyncioTestCase):
             replaced_playlist_duration = await video_stream._VideoStream__getPlaylistDuration()
 
         self.assertEqual(playlist_duration, 293.0)
+        self.assertEqual(mmt_playlist_duration, 293.0)
         self.assertEqual(replaced_playlist_duration, 0.001)
 
 
