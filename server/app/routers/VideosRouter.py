@@ -1651,7 +1651,11 @@ async def VideoJikkyoCommentsAPI(
             jikkyo_end_time = min(datetime.now(tz=JST), recorded_program.end_time)
 
         # ニコニコ実況 過去ログ API から一致する過去ログコメントを取得して返す
-        jikkyo_client = JikkyoClient(recorded_program.channel.network_id, recorded_program.channel.service_id)
+        jikkyo_client = JikkyoClient(
+            recorded_program.channel.network_id,
+            recorded_program.channel.service_id,
+            program_title = recorded_program.title,
+        )
         jikkyo_comments = await jikkyo_client.fetchJikkyoComments(
             recorded_program.recorded_video.recording_start_time,
             jikkyo_end_time,

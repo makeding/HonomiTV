@@ -665,6 +665,34 @@ class Channel(TortoiseModel):
         return (program_present, program_following)
 
 
+    async def getLiveJikkyoClient(self) -> JikkyoClient:
+        """
+        ライブのコメント送受信と実況勢いに共通の実況先を取得する。
+
+        Args:
+            なし
+
+        Returns:
+            JikkyoClient: 現在の放送に対応する実況クライアント
+        """
+
+        # 紅白の同時放送がある局だけ、番組の切り替わりに合わせて現在の番組名を参照する。
+        program_title = None
+        if (self.network_id, self.service_id) in JikkyoClient.KOUHAKU_SERVICES:
+            from app.models.Program import Program
+
+            now = datetime.now(JST)
+            program = await Program.filter(
+                channel_id = self.id,
+                start_time__lte = now,
+                end_time__gt = now,
+            ).order_by('-start_time').only('title').first()
+            if program is not None:
+                program_title = program.title
+
+        return JikkyoClient(self.network_id, self.service_id, program_title=program_title)
+
+
     @classmethod
     async def updateJikkyoStatus(cls) -> None:
         """ チャンネル情報のうち、ニコニコ実況関連のステータスを更新する """
@@ -679,7 +707,7 @@ class Channel(TortoiseModel):
         for channel in channels:
 
             # 実況チャンネルのステータスを取得
-            jikkyo_client = JikkyoClient(channel.network_id, channel.service_id)
+            jikkyo_client = await channel.getLiveJikkyoClient()
             status = await jikkyo_client.getStatus()
 
             # ステータスが None（実況チャンネル自体が存在しないか、なんらかの問題で実況枠が存在しない）でなく、
@@ -687,3 +715,7 @@ class Channel(TortoiseModel):
             if status is not None and status['force'] != -1:
                 channel.jikkyo_force = status['force']
                 await channel.save()
+            # 同時放送後に通常の実況先がない BS8K は、総合の勢いをクリアする。
+            elif (channel.network_id, channel.service_id) == (11, 102) and jikkyo_client.jikkyo_id is None and channel.jikkyo_force is not None:
+                channel.jikkyo_force = None
+                await channel.save(update_fields=['jikkyo_force'])

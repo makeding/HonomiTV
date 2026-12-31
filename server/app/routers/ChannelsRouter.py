@@ -33,7 +33,6 @@ from app.utils.JellyfinClient import (
     ToIPTVChannel,
     ToIPTVProgram,
 )
-from app.utils.JikkyoClient import JikkyoClient
 from app.utils.TSInformation import TSInformation
 
 
@@ -684,5 +683,5 @@ async def ChannelJikkyoWebSocketInfoAPI(
             pass
 
     # ニコニココメント送受信用 WebSocket API の情報を取得する
-    jikkyo_client = JikkyoClient(channel.network_id, channel.service_id)
+    jikkyo_client = await channel.getLiveJikkyoClient()
     return await jikkyo_client.fetchWebSocketInfo(current_user)

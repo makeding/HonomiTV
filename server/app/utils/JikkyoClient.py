@@ -31,6 +31,9 @@ class JikkyoClient:
     with open(JIKKYO_CHANNELS_PATH, encoding='utf-8') as file:
         JIKKYO_CHANNELS: ClassVar[list[dict[str, Any]]] = json.load(file)
 
+    # 紅白歌合戦を NHK 総合と同時放送する NHK BSP4K・BS8K の (NID, SID)
+    KOUHAKU_SERVICES: ClassVar[set[tuple[int, int]]] = {(11, 101), (11, 102)}
+
     # 旧来の実況チャンネル ID とニコニコチャンネル ID のマッピング
     ## 現在アクティブ (実況可能) なニコニコ実況チャンネルがここに記載されている
     ## id が None のチャンネルは NX-Jikkyo にのみ存在する実況チャンネル
@@ -108,20 +111,21 @@ class JikkyoClient:
     __jikkyo_channels_statuses: ClassVar[dict[str, JikkyoChannelStatus]] = {}
 
 
-    def __init__(self, network_id: int, service_id: int) -> None:
+    def __init__(self, network_id: int, service_id: int, *, program_title: str | None = None) -> None:
         """
         ニコニコ実況クライアントを初期化する
 
         Args:
             network_id (int): チャンネルのネットワーク ID
             service_id (int): チャンネルのサービス ID
+            program_title (str | None): 実況対象の放送中または録画済みの番組名
         """
 
         self.network_id: int = network_id
         self.service_id: int = service_id
 
         # ネットワーク ID + サービス ID に対応する実況チャンネル ID (ex: jk101) を取得
-        self.jikkyo_id: str | None = self.__getJikkyoChannelID()
+        self.jikkyo_id: str | None = self.__getJikkyoChannelID(program_title)
 
         # 実況チャンネル ID に対応するニコニコチャンネル ID を取得する
         # ニコニコチャンネル ID が存在しない実況チャンネルは NX-Jikkyo にのみ存在する
@@ -132,14 +136,21 @@ class JikkyoClient:
             self.nicochannel_id: str | None = None
 
 
-    def __getJikkyoChannelID(self) -> str | None:
+    def __getJikkyoChannelID(self, program_title: str | None) -> str | None:
         """
         ネットワーク ID + サービス ID に対応する実況チャンネル ID (ex: jk101) を取得する
         対応する実況チャンネル ID が存在しない場合は None を返す
 
+        Args:
+            program_title (str | None): 実況対象の番組名
+
         Returns:
             str | None: 実況チャンネル ID (対応するニコニコ実況チャンネルが存在しない場合は None を返す)
         """
+
+        # 紅白歌合戦の同時放送では NHK BSP4K・BS8K のコメント送受信と過去ログを総合に合わせる。
+        if (self.network_id, self.service_id) in self.KOUHAKU_SERVICES and program_title and '紅白歌合戦' in program_title:
+            return 'jk1'
 
         # ネットワーク ID + サービス ID に対応する実況チャンネル ID を特定する
         for jikkyo_channel in JikkyoClient.JIKKYO_CHANNELS:
