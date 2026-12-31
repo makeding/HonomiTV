@@ -1316,7 +1316,8 @@ uv sync --python ./thirdparty/Python/bin/python
 > `git pull` で更新した結果、サードパーティーライブラリの Python のバージョンが上がった場合は、`uv run task update-thirdparty` でサードパーティーライブラリを更新してから、上記と同じ `uv sync --python` で仮想環境を作り直してください。  
 > サードパーティーライブラリの更新時に Python のバージョンが変わったことが検出されると、作り直しに必要なコマンドも表示されます。
 
-起動時に `tlvdemux` などの不足が表示された場合は、サーバーを停止して `server/` で `uv run task update-thirdparty` を実行してください。
+以前のサードパーティーライブラリでも通常の放送や録画、Raw MMT/TLV の直接再生を利用できます。
+MMT/TLV の変換・サムネイル生成・CM 解析で `tlvdemux` が不足している場合は、サーバーを停止して `server/` で `uv run task update-thirdparty` を実行してください。
 手動で更新する場合は [HonomiTV Thirdparty](https://github.com/makeding/HonomiTV/releases/tag/thirdparty) から利用環境用のアーカイブをダウンロードし、`server/` 直下に展開してください。
 
 ### サーバーの起動

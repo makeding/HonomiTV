@@ -9,9 +9,23 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import anyio
 import psutil
 
-from app.constants import JST
+from app.constants import JST, LIBRARY_PATH
+
+
+TLVDEMUX_UPDATE_MESSAGE = 'tlvdemux is missing. Run "uv run task update-thirdparty" in server/.'
+
+
+async def IsTlvDemuxAvailable() -> bool:
+    """MMT/TLV 変換が必要な操作に限り、同梱の tlvdemux を確認する。"""
+
+    if await anyio.Path(LIBRARY_PATH['tlvdemux']).is_file():
+        return True
+    from app import logging
+    logging.error(TLVDEMUX_UPDATE_MESSAGE)
+    return False
 
 
 def NormalizeToJSTDatetime(value: datetime) -> datetime:

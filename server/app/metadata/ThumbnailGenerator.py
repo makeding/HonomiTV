@@ -32,7 +32,12 @@ from app.constants import (
     THUMBNAILS_DIR,
 )
 from app.models.RecordedVideo import RecordedVideo
-from app.utils import ShutdownProcessPoolExecutor, SubmitToProcessPoolExecutor
+from app.utils import (
+    TLVDEMUX_UPDATE_MESSAGE,
+    IsTlvDemuxAvailable,
+    ShutdownProcessPoolExecutor,
+    SubmitToProcessPoolExecutor,
+)
 from app.utils.ProcessLimiter import ProcessLimiter
 
 
@@ -370,6 +375,9 @@ class ThumbnailGenerator:
         Raises:
             RuntimeError: フレームの抽出や画像の保存に失敗した場合
         """
+
+        if self.container_format == 'MMT/TLV' and not await IsTlvDemuxAvailable():
+            raise FileNotFoundError(TLVDEMUX_UPDATE_MESSAGE)
 
         start_time = time.time()
         logging.info(f'{self.file_path}: Generating thumbnail... / Face detection mode: {self.face_detection_mode}')

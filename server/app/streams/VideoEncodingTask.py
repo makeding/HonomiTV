@@ -26,6 +26,7 @@ from app import logging
 from app.config import Config
 from app.constants import LIBRARY_PATH, QUALITY, QUALITY_TYPES
 from app.schemas import KeyFrame
+from app.utils import TLVDEMUX_UPDATE_MESSAGE, IsTlvDemuxAvailable
 from app.utils.TSKeyFrameSeeker import TSKeyFrameCollector
 
 
@@ -1025,6 +1026,8 @@ class VideoEncodingTask:
                 # --seek は元ファイルを開く tlvdemux に渡し、FFmpeg には RAP からの差分だけを渡す。
                 mmt_trim_seconds: float | None = None
                 if is_mmt_input:
+                    if not await IsTlvDemuxAvailable():
+                        raise FileNotFoundError(TLVDEMUX_UPDATE_MESSAGE)
                     target = current_segment.source_start_seconds
                     command = [LIBRARY_PATH['tlvdemux'], 'pipe', '--mpegts', '--primary-layer-only']
                     if target > 0:

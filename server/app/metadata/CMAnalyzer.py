@@ -20,6 +20,7 @@ from typing import Literal, Protocol, TypedDict, cast
 
 from app import logging
 from app.constants import LIBRARY_PATH
+from app.utils import TLVDEMUX_UPDATE_MESSAGE, IsTlvDemuxAvailable
 
 
 CMAnalyzerStatus = Literal[
@@ -1291,6 +1292,8 @@ class GenericCMAnalyzer:
         started_at = datetime.now().astimezone().isoformat(timespec='milliseconds')
         started_monotonic = time.monotonic()
         if source_command:
+            if not await IsTlvDemuxAvailable():
+                raise CMInputUnsupportedError('AnalyzerUnavailable', TLVDEMUX_UPDATE_MESSAGE)
             # FFprobe は解析が済むと途中で終了するため、読み込み側を先に閉じて tlvdemux の終了を待つ。
             read_pipe, write_pipe = os.pipe()
             try:

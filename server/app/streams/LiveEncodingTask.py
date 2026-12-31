@@ -31,7 +31,11 @@ from app.constants import (
 )
 from app.models.Channel import Channel
 from app.streams.LivePSIDataArchiver import LivePSIDataArchiver
-from app.utils import GetBackendForReceiving, GetMirakurunAPIEndpointURL
+from app.utils import (
+    GetBackendForReceiving,
+    GetMirakurunAPIEndpointURL,
+    IsTlvDemuxAvailable,
+)
 from app.utils.edcb.EDCBTuner import EDCBTuner
 from app.utils.edcb.PipeStreamReader import PipeStreamReader
 from app.utils.MirakurunStreamFormat import MirakurunStreamFormat
@@ -850,6 +854,10 @@ class LiveEncodingTask:
             channel.is_radiochannel is False and
             CONFIG.tv.debug_mode_ts_path is None
         )
+        if is_mmt_live_transcode and not await IsTlvDemuxAvailable():
+            self.live_stream.setStatus('Offline', 'MMT/TLV の変換を開始できませんでした。')
+            self.live_stream.disconnectAll()
+            return
         # PSI/SI データアーカイバーを初期化
         ## psisiarc は API リクエストがある度に都度起動される
         self.live_stream.psi_data_archiver = LivePSIDataArchiver(channel.service_id)
