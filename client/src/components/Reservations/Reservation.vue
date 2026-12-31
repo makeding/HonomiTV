@@ -442,9 +442,9 @@ const handleAddButtonClick = async (event: Event) => {
         return;
     }
 
-    // EDCB バックエンドではない場合は、必ず失敗する録画予約 API を呼び出さずに、利用できない理由を案内する
-    if (props.addAvailability === 'EDCBOnly') {
-        Message.warning('録画予約機能は EDCB バックエンド選択時のみ利用できます。');
+    // 録画予約に対応していない場合は、利用できるバックエンドを案内する
+    if (props.addAvailability === 'UnsupportedBackend') {
+        Message.warning('録画予約機能は EDCB または EPGStation バックエンド選択時に利用できます。');
         return;
     }
 

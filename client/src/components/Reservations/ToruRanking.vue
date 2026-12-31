@@ -79,9 +79,6 @@ const emit = defineEmits<{
 const channelsStore = useChannelsStore();
 const serverSettingsStore = useServerSettingsStore();
 
-// EDCB バックエンドかどうか
-// サーバー設定がまだ取得されていない場合は EDCB と判定しない (デフォルト値が 'EDCB' のため)
-const isEDCBBackend = computed(() => serverSettingsStore.is_loaded === true && serverSettingsStore.server_settings.general.backend === 'EDCB');
 
 // 予約数の多い順に並んだ番組のリスト (取得に失敗した場合は null)
 const rankingPrograms = ref<IProgram[] | null>([]);
@@ -103,8 +100,8 @@ const addAvailability = computed<ReservationAddAvailability>(() => {
     if (serverSettingsStore.is_loaded === false) {
         return 'Preparing';
     }
-    if (isEDCBBackend.value === false) {
-        return 'EDCBOnly';
+    if (!serverSettingsStore.is_recording_backend) {
+        return 'UnsupportedBackend';
     }
     return isReservationsLoaded.value === true && defaultRecordSettings.value !== null ? 'Available' : 'Preparing';
 });
@@ -207,8 +204,8 @@ const fetchRanking = async () => {
  * 録画予約の一覧を取得し、録画予約済みの番組の表示を更新する
  */
 const updateReservations = async () => {
-    // 録画予約の一覧は EDCB の録画予約 API から取得するため、EDCB バックエンドの場合のみ取得する
-    if (isEDCBBackend.value === false) {
+    // 録画予約に対応するバックエンドだけで予約済みの番組を取得する
+    if (!serverSettingsStore.is_recording_backend) {
         return;
     }
     const reservations = await Reservations.fetchReservations();
@@ -241,9 +238,9 @@ onMounted(() => {
     // ランキングの取得はこれらを使わず、取得が完了した時点で予約カードの表示も更新されるため、取得を待たずにランキングを取得する
     void Promise.all([
         channelsStore.update(),
-        // 既存の録画予約と録画設定の既定値は EDCB の録画予約 API から取得するため、EDCB バックエンドの場合のみ取得する
+        // EDCB・EPGStation では既存予約とバックエンドに応じた録画設定を取得する
         serverSettingsStore.fetchServerSettingsOnce().then(async () => {
-            if (isEDCBBackend.value === false) {
+            if (!serverSettingsStore.is_recording_backend) {
                 return;
             }
             await Promise.all([

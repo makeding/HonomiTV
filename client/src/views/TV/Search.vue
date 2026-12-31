@@ -83,9 +83,6 @@ const channelsStore = useChannelsStore();
 const serverSettingsStore = useServerSettingsStore();
 const toruCountStore = useToruCountStore();
 
-// EDCB バックエンドかどうか
-// サーバー設定がまだ取得されていない場合は EDCB と判定しない (デフォルト値が 'EDCB' のため)
-const isEDCBBackend = computed(() => serverSettingsStore.is_loaded === true && serverSettingsStore.server_settings.general.backend === 'EDCB');
 
 const createDefaultSearchCondition = (): IProgramSearchCondition => {
     return {
@@ -134,8 +131,8 @@ const addAvailability = computed<ReservationAddAvailability>(() => {
     if (serverSettingsStore.is_loaded === false) {
         return 'Preparing';
     }
-    if (isEDCBBackend.value === false) {
-        return 'EDCBOnly';
+    if (!serverSettingsStore.is_recording_backend) {
+        return 'UnsupportedBackend';
     }
     return isReservationsLoaded.value === true && defaultRecordSettings.value !== null ? 'Available' : 'Preparing';
 });
@@ -334,10 +331,9 @@ onMounted(async () => {
     void Promise.all([
         userStore.fetchUser(),
         channelsStore.update(),
-        // 既存予約と録画設定の既定値は EDCB の録画予約 API から取得するため、EDCB バックエンドの場合のみ取得する
-        // Mirakurun バックエンドでは、検索を実行した時点で番組検索機能が EDCB 専用であることをスナックバーで案内する
+        // EDCB・EPGStation では既存予約とバックエンドに応じた録画設定を取得する
         serverSettingsStore.fetchServerSettingsOnce().then(async () => {
-            if (isEDCBBackend.value === false) {
+            if (!serverSettingsStore.is_recording_backend) {
                 return;
             }
             await Promise.all([

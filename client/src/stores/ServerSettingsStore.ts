@@ -1,6 +1,6 @@
 
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 
 import Settings, { type IServerSettings, IServerSettingsDefault } from '@/services/Settings';
 
@@ -16,6 +16,10 @@ const useServerSettingsStore = defineStore('serverSettings', () => {
     // 読み込み状態
     const is_loaded = ref(false);
     const is_loading = ref(false);
+
+    // サーバー設定の取得後に、録画予約 API を利用できるバックエンドかどうかを判定する。
+    const is_recording_backend = computed(() => is_loaded.value &&
+        ['EDCB', 'EPGStation'].includes(server_settings.value.general.backend));
 
     // 進行中の取得 Promise を保持
     let fetch_promise: Promise<IServerSettings | null> | null = null;
@@ -56,6 +60,7 @@ const useServerSettingsStore = defineStore('serverSettings', () => {
         server_settings,
         is_loaded,
         is_loading,
+        is_recording_backend,
         fetchServerSettingsOnce,
     };
 });
