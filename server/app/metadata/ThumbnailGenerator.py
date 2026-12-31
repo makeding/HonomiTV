@@ -407,6 +407,9 @@ class ThumbnailGenerator:
         finally:
             if should_wait_executor is True:
                 await ShutdownProcessPoolExecutor(executor, is_cancelled=False)
+            # 視聴開始でワーカーが書き込み途中に終了した場合も、公開済みの画像を維持する。
+            await self.representative_thumbnail_path.with_suffix('.pending.webp').unlink(missing_ok=True)
+            await self.seekbar_thumbnails_tile_path.with_suffix('.pending.webp').unlink(missing_ok=True)
 
         if not success:
             # 代表サムネイルはタイルより先に保存しているので、タイルの生成に失敗した場合も revision を進めておく
@@ -1328,12 +1331,14 @@ class ThumbnailGenerator:
             if not thumbnails_dir.is_dir():
                 thumbnails_dir.mkdir(parents=True, exist_ok=True)
 
-            # WebP ファイルを書き込む
-            if not cv2.imwrite(str(self.representative_thumbnail_path), img_bgr, [
+            # 中断されても完成済みの画像だけが表示されるよう、書き込み後に差し替える。
+            temporary_path = pathlib.Path(str(self.representative_thumbnail_path)).with_suffix('.pending.webp')
+            if not cv2.imwrite(str(temporary_path), img_bgr, [
                 cv2.IMWRITE_WEBP_QUALITY, self.WEBP_QUALITY_REPRESENTATIVE,
             ]):
                 logging.error(f'{self.file_path}: Failed to write representative thumbnail.')
                 return False
+            temporary_path.replace(self.representative_thumbnail_path)
 
             return True
 
@@ -1378,9 +1383,11 @@ class ThumbnailGenerator:
                 tile_image[y:y + tile_height, x:x + tile_width] = frame
                 del frame
 
-            # タイル画像を WebP としてエンコードし、ファイルに保存する
-            if not self.__encodeTileImageToWebP(tile_image, pathlib.Path(str(self.seekbar_thumbnails_tile_path)), str(self.file_path)):
+            # タイル画像のエンコードが完了してから公開する。
+            temporary_path = pathlib.Path(str(self.seekbar_thumbnails_tile_path)).with_suffix('.pending.webp')
+            if not self.__encodeTileImageToWebP(tile_image, temporary_path, str(self.file_path)):
                 return False
+            temporary_path.replace(self.seekbar_thumbnails_tile_path)
 
             return True
 

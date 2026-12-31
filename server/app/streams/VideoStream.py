@@ -21,6 +21,7 @@ from tortoise import transactions
 from app import logging
 from app.config import Config
 from app.constants import VIDEO_QUALITY_TYPES
+from app.metadata.RecordedAnalysisScheduler import RecordedAnalysisScheduler
 from app.models.RecordedProgram import RecordedProgram
 from app.models.RecordedVideo import RecordedVideo
 from app.schemas import KeyFrame, SegmentMapEntry
@@ -218,6 +219,7 @@ class VideoStream:
 
             # 生成したインスタンスを登録する
             cls.__instances[session_id] = instance
+            RecordedAnalysisScheduler.startPlayback(instance)
 
             logging.info(f'{instance.log_prefix} Streaming Session Started.')
 
@@ -1358,5 +1360,6 @@ class VideoStream:
             ## 今後同じセッション ID が指定された場合は新たに別のインスタンスが生成される
             self._segments = []
             self.__instances.pop(self.session_id)
+            RecordedAnalysisScheduler.finishPlayback(self)
 
         logging.info(f'{self.log_prefix} Streaming Session Finished.')

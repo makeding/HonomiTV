@@ -22,6 +22,7 @@ from app.config import Config
 from app.constants import JST, PROCESS_POOL_CONTEXT, THUMBNAILS_DIR
 from app.metadata.CMSectionsDetector import CMSectionsDetector
 from app.metadata.MetadataAnalyzer import MetadataAnalyzer
+from app.metadata.RecordedAnalysisScheduler import RecordedAnalysisScheduler
 from app.metadata.RecordingThumbnailGenerator import RecordingThumbnailGenerator
 from app.metadata.SeriesIndexer import SeriesIndexer
 from app.metadata.ThumbnailGenerator import ThumbnailGenerator
@@ -327,15 +328,7 @@ class RecordedScanTask:
                 continue
             processed_paths.add(str(file_path))
 
-            # 録画中と判定されたファイルは状態管理へ登録してから、通常の単一ファイル処理へ渡す。
-            stat = await file_path.stat()
-            file_modified_at = datetime.fromtimestamp(stat.st_mtime, tz=JST)
-            self._recording_files[file_path] = FileRecordingInfo(
-                last_modified = file_modified_at,
-                last_checked = datetime.now(tz=JST),
-                file_size = stat.st_size,
-                mtime_continuous_start_at = file_modified_at,
-            )
+            # 一括スキャンと同じファイルロック内で録画状態を登録し、解析失敗後の待機状態を維持する。
             await self.processRecordedFile(file_path)
 
         # バックエンドの録画中一覧から外れた DB レコードは、録画完了として再解析する。
@@ -1229,6 +1222,14 @@ class RecordedScanTask:
                     is_file_system_recording is True
                 )
                 if is_recording:
+                    # バックエンドがファイル監視より先に録画を検出した場合も、初回解析から完了まで追跡する。
+                    if not is_file_system_recording:
+                        self._recording_files[file_path] = FileRecordingInfo(
+                            last_modified = file_modified_at,
+                            last_checked = now,
+                            file_size = file_size,
+                            mtime_continuous_start_at = file_modified_at,
+                        )
                     # 録画中に解析が失敗したファイルは、変更イベントや一括スキャンがあっても録画中は再解析しない
                     # 更新日時とサイズの監視は継続し、完了確認が追跡状態を外してから一度だけ再解析する
                     if self._recording_files[file_path].is_retry_analysis_after_completion is True:
@@ -1434,7 +1435,9 @@ class RecordedScanTask:
                 )
                 should_wait_executor = True
                 try:
-                    recorded_program = await SubmitToProcessPoolExecutor(executor, analyzer.analyze)
+                    # 同時に終了した複数の録画は1件ずつ登録し、視聴待ちの後処理とは別枠で進める。
+                    async with ProcessLimiter.getSemaphore('RecordedScanTask.MetadataAnalyzer', max_concurrency=1):
+                        recorded_program = await SubmitToProcessPoolExecutor(executor, analyzer.analyze)
                 except asyncio.CancelledError:
                     should_wait_executor = False
                     await ShutdownProcessPoolExecutor(executor, is_cancelled=True)
@@ -2284,7 +2287,7 @@ class RecordedScanTask:
         録画完了後のバックグラウンド解析タスク
         - サムネイル生成
         - CM区間検出
-        など、時間のかかる処理を非同期に同時実行する
+        視聴を優先し、時間のかかる処理を工程ごとに実行する
 
         Args:
             recorded_program (schemas.RecordedProgram): 解析対象の録画番組情報
@@ -2296,27 +2299,25 @@ class RecordedScanTask:
 
         try:
             logging.info(f'{file_path}: Starting background analysis task...')
-            # メタデータ解析とは独立した1枠を確保しつつ、バックグラウンド解析が複数録画へ拡散するのを防ぐ。
-            async with ProcessLimiter.getSemaphore('RecordedScanTask', max_concurrency=1):
-                # DriveIOLimiter で同一 HDD に対してのバックグラウンドタスクの同時実行数を原則1セッションに制限
-                async with await DriveIOLimiter.getSemaphore(file_path):
-                    # 1録画の中でも重い処理を重ねず、メタデータ解析と API のためのリソースを残す。
-                    await ThumbnailGenerator.fromRecordedProgram(recorded_program).generateAndSave()
-                    # MMT/TLV の CM 解析は非常に高負荷なので、明示的に有効化された環境だけで実行する。
-                    if CMSectionsDetector.shouldAnalyze(
-                        recorded_program.recorded_video.container_format,
-                        self.config.video.enable_mmt_tlv_cm_analysis,
-                        self.config.video.cm_detect_mode,
-                    ):
-                        await CMSectionsDetector(
-                            file_path,
-                            recorded_program.recorded_video.duration,
-                            recorded_program.recorded_video.container_format,
-                            recorded_program.service_id,
-                            cm_detect_mode = self.config.video.cm_detect_mode,
-                        ).detectAndSave()
-                    else:
-                        logging.info(f'{file_path}: Skipping MMT/TLV CM analysis because it is disabled.')
+            # 全録画のサムネイルを CM 解析より先に処理し、視聴で中断した工程だけを再開する。
+            generator = ThumbnailGenerator.fromRecordedProgram(recorded_program)
+            await RecordedAnalysisScheduler.run(file_path, 'Thumbnail', generator.generateAndSave)
+            # MMT/TLV の CM 解析は非常に高負荷なので、明示的に有効化された環境だけで実行する。
+            if CMSectionsDetector.shouldAnalyze(
+                recorded_program.recorded_video.container_format,
+                self.config.video.enable_mmt_tlv_cm_analysis,
+                self.config.video.cm_detect_mode,
+            ):
+                detector = CMSectionsDetector(
+                    file_path,
+                    recorded_program.recorded_video.duration,
+                    recorded_program.recorded_video.container_format,
+                    recorded_program.service_id,
+                    cm_detect_mode = self.config.video.cm_detect_mode,
+                )
+                await RecordedAnalysisScheduler.run(file_path, 'CM', detector.detectAndSave)
+            else:
+                logging.info(f'{file_path}: Skipping MMT/TLV CM analysis because it is disabled.')
             logging.info(f'{file_path}: Background analysis task completed.')
 
             # バックグラウンド解析完了後に通知を送信（サムネイル生成完了後）

@@ -28,6 +28,7 @@ from app.constants import (
 )
 from app.metadata.CaptureScanTask import CaptureScanTask
 from app.metadata.CMSectionsDetector import CMSectionsDetector
+from app.metadata.RecordedAnalysisScheduler import RecordedAnalysisScheduler
 from app.metadata.RecordedScanTask import RecordedScanTask
 from app.metadata.ThumbnailGenerator import ThumbnailGenerator
 from app.models.Channel import Channel
@@ -36,8 +37,6 @@ from app.models.RecordedProgram import RecordedProgram
 from app.models.RecordedVideo import RecordedVideo
 from app.models.User import User
 from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
-from app.utils.DriveIOLimiter import DriveIOLimiter
-from app.utils.ProcessLimiter import ProcessLimiter
 
 
 # ルーター
@@ -330,41 +329,41 @@ async def BackgroundAnalysisAPI():
                     logging.warning(f'{file_path}: File not found. Skipping...')
                     continue
 
-                async with ProcessLimiter.getSemaphore('RecordedScanTask', max_concurrency=1):
-                    async with await DriveIOLimiter.getSemaphore(file_path):
-                        # CM 区間情報が未解析の場合だけ検出する。
-                        ## [] は「正常に解析したが CM 区間がなかった」ことを表す。
-                        container_format = cast(Literal['MPEG-TS', 'MPEG-4', 'MMT/TLV'], video_row['container_format'])
-                        if (
-                            video_row['cm_sections'] is None and
-                            CMSectionsDetector.shouldAnalyze(
-                                container_format,
-                                Config().video.enable_mmt_tlv_cm_analysis,
-                                Config().video.cm_detect_mode,
-                            )
-                        ):
-                            db_recorded_program = await RecordedProgram.all() \
-                                .select_related('recorded_video') \
-                                .get_or_none(id=video_row['recorded_program_id'])
-                            await CMSectionsDetector(
-                                file_path = file_path,
-                                duration_sec = video_row['duration'],
-                                container_format = container_format,
-                                service_id = db_recorded_program.service_id if db_recorded_program is not None else None,
-                                cm_detect_mode = Config().video.cm_detect_mode,
-                            ).detectAndSave()
+                # どちらかのサムネイルが未生成の場合は再生成する。
+                thumbnail_tile_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{video_row["file_hash"]}_tile.webp'
+                thumbnail_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{video_row["file_hash"]}.webp'
+                if (not await thumbnail_tile_path.is_file()) or (not await thumbnail_path.is_file()):
+                    db_recorded_program = await RecordedProgram.all() \
+                        .select_related('recorded_video') \
+                        .select_related('channel') \
+                        .get_or_none(id=video_row['recorded_program_id'])
+                    if db_recorded_program is not None:
+                        recorded_program = schemas.RecordedProgram.model_validate(db_recorded_program, from_attributes=True)
+                        generator = ThumbnailGenerator.fromRecordedProgram(recorded_program)
+                        await RecordedAnalysisScheduler.run(file_path, 'Thumbnail', generator.generateAndSave)
 
-                        # どちらかのサムネイルが未生成の場合は再生成する。
-                        thumbnail_tile_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{video_row["file_hash"]}_tile.webp'
-                        thumbnail_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{video_row["file_hash"]}.webp'
-                        if (not await thumbnail_tile_path.is_file()) or (not await thumbnail_path.is_file()):
-                            db_recorded_program = await RecordedProgram.all() \
-                                .select_related('recorded_video') \
-                                .select_related('channel') \
-                                .get_or_none(id=video_row['recorded_program_id'])
-                            if db_recorded_program is not None:
-                                recorded_program = schemas.RecordedProgram.model_validate(db_recorded_program, from_attributes=True)
-                                await ThumbnailGenerator.fromRecordedProgram(recorded_program).generateAndSave()
+                # CM 区間情報が未解析の場合だけ検出する。
+                ## [] は「正常に解析したが CM 区間がなかった」ことを表す。
+                container_format = cast(Literal['MPEG-TS', 'MPEG-4', 'MMT/TLV'], video_row['container_format'])
+                if (
+                    video_row['cm_sections'] is None and
+                    CMSectionsDetector.shouldAnalyze(
+                        container_format,
+                        Config().video.enable_mmt_tlv_cm_analysis,
+                        Config().video.cm_detect_mode,
+                    )
+                ):
+                    db_recorded_program = await RecordedProgram.all() \
+                        .select_related('recorded_video') \
+                        .get_or_none(id=video_row['recorded_program_id'])
+                    detector = CMSectionsDetector(
+                        file_path = file_path,
+                        duration_sec = video_row['duration'],
+                        container_format = container_format,
+                        service_id = db_recorded_program.service_id if db_recorded_program is not None else None,
+                        cm_detect_mode = Config().video.cm_detect_mode,
+                    )
+                    await RecordedAnalysisScheduler.run(file_path, 'CM', detector.detectAndSave)
 
             except Exception as ex:
                 logging.error(f'{file_path}: Error in background analysis:', exc_info=ex)

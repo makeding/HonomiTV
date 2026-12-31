@@ -15,6 +15,7 @@ from starlette.types import Receive
 
 from app import logging, schemas
 from app.constants import API_REQUEST_HEADERS
+from app.metadata.RecordedAnalysisScheduler import RecordedAnalysisScheduler
 from app.models.Channel import Channel
 from app.streams.LiveDataBroadcastingStream import LiveDataBroadcastingStream
 from app.streams.LiveRawMMTSStream import LiveRawMMTSStream
@@ -538,6 +539,7 @@ async def LivePSIArchivedDataAPI(
 @router.get(
     '/{display_channel_id}/{quality}/mpegts',
     summary = 'ライブ MPEG-TS ストリーム API',
+    dependencies = [Depends(RecordedAnalysisScheduler.playback, scope='request')],
     response_class = Response,
     responses = {
         status.HTTP_200_OK: {

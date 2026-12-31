@@ -14,6 +14,7 @@ from starlette.background import BackgroundTask
 
 from app import logging
 from app.constants import QUALITY
+from app.metadata.RecordedAnalysisScheduler import RecordedAnalysisScheduler
 from app.metadata.RecordedScanTask import (
     RecordedFileMetadataNotStableError,
     RecordedFileMetadataRefreshError,
@@ -198,6 +199,7 @@ async def ConfigureSourceTimeline(
 @router.get(
     '/{video_id}/raw-mmts/mpegts',
     summary = '録画番組 Raw MMTS ストリーム API',
+    dependencies = [Depends(RecordedAnalysisScheduler.playback, scope='request')],
     response_class = DisconnectAwareFileResponse,
     responses = {
         status.HTTP_200_OK: {
