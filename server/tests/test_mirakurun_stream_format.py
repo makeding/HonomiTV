@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
-import httpx
+import httpx2 as httpx
 from fastapi import FastAPI
 from tortoise import Tortoise
 
