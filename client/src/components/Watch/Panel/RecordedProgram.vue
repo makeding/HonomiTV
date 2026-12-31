@@ -24,6 +24,13 @@
                     </div>
                 </div>
             </div>
+            <v-img v-if="playerStore.recorded_program.gguide_image_available" class="program-info__gguide-image"
+                :src="`${Utils.api_base_url}/videos/${playerStore.recorded_program.id}/gguide-image`"
+                alt="番組画像">
+                <template #error>
+                    <div role="status">番組画像を読み込めませんでした。画面を再読み込みしてください。</div>
+                </template>
+            </v-img>
             <div class="program-info__description"
                 v-html="ProgramUtils.decorateProgramInfo(playerStore.recorded_program, 'description')">
             </div>
@@ -315,6 +322,11 @@ export default defineComponent({
                     }
                 }
             }
+        }
+
+        .program-info__gguide-image {
+            margin-top: 12px;
+            max-height: 240px;
         }
 
         .program-info__description {

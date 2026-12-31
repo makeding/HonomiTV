@@ -114,6 +114,7 @@ export interface IRecordedProgram {
     network_id: number | null;
     service_id: number | null;
     event_id: number | null;
+    gguide_image_available?: boolean | null;
     series_id: number | null;
     series_broadcast_period_id: number | null;
     title: string;
@@ -148,6 +149,7 @@ export const IRecordedProgramDefault: IRecordedProgram = {
     network_id: null,
     service_id: null,
     event_id: null,
+    gguide_image_available: null,
     series_id: null,
     series_broadcast_period_id: null,
     title: '取得中…',
