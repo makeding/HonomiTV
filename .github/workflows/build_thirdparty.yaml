@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - master
+      - h-dev
       - recording-chase-playback
     paths:
       - '.github/workflows/build_thirdparty.yaml'
@@ -27,16 +28,15 @@ env:
   PYTHON_VERSION: '3.13.17'
   # uv のバージョン
   UV_VERSION: '0.12.18'
-  # FFmpeg のバージョン
-  ## 公式 FFmpeg の固定タグに、libaribtlv を利用する MMT/TLV 対応パッチを適用してビルドする
-  ## ビルド環境には BtbN/FFmpeg-Builds の公開済み Docker イメージを使うが、FFmpeg 本体は必ずここで再ビルドする
-  ## ref: https://github.com/FFmpeg/FFmpeg/releases/tag/n8.1.2
-  ## ref: https://github.com/makeding/libaribtlv
-  ## ref: https://github.com/BtbN/FFmpeg-Builds
-  FFMPEG_SOURCE_TAG: 'n8.1.2'
-  FFMPEG_BUILDS_COMMIT_HASH: '8c736b2d6fe5da2a10a8896d01e53bfb0ca4f665'
-  FFMPEG_LIBARIBTLV_COMMIT_HASH: '53951c02da9deeaac8b99d9b7b35fd9706d67486'
-  LIBARIBTLV_COMMIT_HASH: '7662d16536175aea85bfffe093d958279fbd6efa'
+  # FFmpeg のバージョン (FFmpeg-Builds のリリースを指定する)
+  ## FFmpeg-Builds は毎月末のリリースが長期間保持されるため、基本毎月末のリリースを指定する
+  ## Linux 版の最新 HWEncC バイナリは libav* を静的リンクするようになり、FFmpeg 共有ライブラリの別途同梱は不要になった
+  ## ref: https://github.com/BtbN/FFmpeg-Builds/releases
+  FFMPEG_TAG: 'autobuild-2026-08-31-13-27'
+  FFMPEG_MAJOR_VERSION: '9.0'
+  FFMPEG_VERSION: '9.0.1-11-ge47273f4d9'
+  # MMT/TLV の映像・音声を標準 FFmpeg に渡す CLI
+  TLVDEMUX_COMMIT_HASH: '1235a77ff43d5ed0e4638d4528e6c72123a357b2'
   # QSVEncC・NVEncC・VCEEncC・rkmppenc のバージョン
   ## ref: https://github.com/rigaya/QSVEnc/releases
   ## ref: https://github.com/rigaya/NVEnc/releases
@@ -66,100 +66,10 @@ env:
 # ジョブの定義
 jobs:
 
-  # MMT/TLV 対応 FFmpeg のビルド
-  ## BtbN/FFmpeg-Builds のビルド環境を利用し、公式 FFmpeg の固定タグにリポジトリ内のパッチを適用する
-  ## Windows 版も Linux runner 上で MinGW 向けにクロスコンパイルする
-  build-ffmpeg:
-    strategy:
-      fail-fast: false  # 一つのビルドが失敗しても他のビルドは継続する
-      matrix:
-        include:
-          - target: win64
-            artifact_name: ffmpeg-mmt-win64
-            archive_name: ffmpeg-mmt-win64.zip
-          - target: linux64
-            artifact_name: ffmpeg-mmt-linux64
-            archive_name: ffmpeg-mmt-linux64.tar.xz
-          - target: linuxarm64
-            artifact_name: ffmpeg-mmt-linuxarm64
-            archive_name: ffmpeg-mmt-linuxarm64.tar.xz
-    runs-on: ubuntu-22.04
-    steps:
-
-      # ワークフロー本体を参照するため、HonomiTV リポジトリをチェックアウト
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      # FFmpeg 向け MMT/TLV パッチを固定コミットから取得
-      - name: Checkout ffmpeg-libaribtlv
-        run: |
-          git clone --filter=blob:none https://github.com/makeding/ffmpeg-libaribtlv.git
-          cd ffmpeg-libaribtlv/
-          git checkout ${{ env.FFMPEG_LIBARIBTLV_COMMIT_HASH }}
-
-      # BtbN/FFmpeg-Builds のビルドスクリプトは固定コミットを使い、仕様変更で CI が突然変化しないようにする
-      - name: Checkout FFmpeg-Builds
-        run: |
-          git clone https://github.com/BtbN/FFmpeg-Builds.git
-          cd FFmpeg-Builds/
-          git checkout ${{ env.FFMPEG_BUILDS_COMMIT_HASH }}
-
-      # libaribtlv を静的リンクした FFmpeg に MMT/TLV パッチを適用し、従来と同じ GPL shared 構成でビルド
-      ## FFmpeg-Builds の build.sh には FFmpeg 本体向けパッチフックがないため、
-      ## ビルド用コンテナーへ patches/ffmpeg/ を read-only mount し、configure より前に git apply する処理を追加する
-      - name: Build Patched FFmpeg
-        working-directory: FFmpeg-Builds/
-        env:
-          FFMPEG_PATCH_DIR: ${{ github.workspace }}/ffmpeg-libaribtlv/patches/ffmpeg-8.1.2
-          FFMPEG_REPO_OVERRIDE: https://github.com/FFmpeg/FFmpeg.git
-          GIT_BRANCH_OVERRIDE: ${{ env.FFMPEG_SOURCE_TAG }}
-        run: |
-          # BtbN の latest イメージに含まれる liboapv は、固定済み FFmpeg 8.1.2 より新しい API の場合がある。
-          ## KonomiTV では APV encoder を利用しないため明示的に無効化し、イメージ内の不要な依存更新からビルドを隔離する。
-          sed -i '/^    rm -rf ffmpeg prefix$/c\    rm -rf ffmpeg prefix libaribtlv\n\n    git clone --filter=blob:none https://github.com/makeding/libaribtlv.git libaribtlv\n    cd libaribtlv\n    git checkout ${{ env.LIBARIBTLV_COMMIT_HASH }}\n    cmake -GNinja -S . -B build -DCMAKE_TOOLCHAIN_FILE="\\$FFBUILD_CMAKE_TOOLCHAIN" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/ffbuild/prefix -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF\n    cmake --build build -j"\\$(nproc)"\n    cmake --install build\n    sed -i "s/^Cflags:/Cflags: -DARIBTLV_STATIC/" /ffbuild/prefix/lib/pkgconfig/libaribtlv.pc\n    export PKG_CONFIG_PATH="/ffbuild/prefix/lib/pkgconfig:\\$PKG_CONFIG_PATH"\n    export FF_CONFIGURE="\\$FF_CONFIGURE --enable-libaribtlv --disable-liboapv"\n    cd /ffbuild' build.sh
-          sed -i '/^    cd ffmpeg$/a\    for patch in /ffmpeg-patches/*.patch; do git apply "\\$patch"; done' build.sh
-          sed -i '/^    make install install-doc$/a\    cp /ffbuild/libaribtlv/LICENSE /ffbuild/prefix/share/doc/ffmpeg/LICENSE-libaribtlv.txt' build.sh
-          sed -i 's|-v "$BUILD_SCRIPT":/build.sh|-v "$BUILD_SCRIPT":/build.sh -v "$FFMPEG_PATCH_DIR":/ffmpeg-patches:ro|' build.sh
-
-          # build.sh は GITHUB_REPOSITORY からイメージ名を組み立てるため、公式イメージを実行中のリポジリ名に付け替える
-          official_image="ghcr.io/btbn/ffmpeg-builds/${{ matrix.target }}-gpl-shared-8.1:latest"
-          local_image="ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.target }}-gpl-shared-8.1:latest"
-          docker pull "$official_image"
-          docker tag "$official_image" "$local_image"
-
-          ./build.sh ${{ matrix.target }} gpl-shared 8.1
-
-          # FFmpeg-Builds が生成したバージョン付きファイル名を、後続 job から固定名で参照できるように変更する
-          mapfile -t archives < <(find artifacts -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.xz' \) | sort)
-          if [ "${#archives[@]}" -ne 1 ]; then
-            echo "Expected exactly one FFmpeg archive, found ${#archives[@]}." >&2
-            find artifacts -maxdepth 1 -type f -print | sort >&2
-            exit 1
-          fi
-          mv "${archives[0]}" "../${{ matrix.archive_name }}"
-
-      # 既に zip / tar.xz で圧縮済みのため、Artifact 側では再圧縮しない
-      - name: Upload Patched FFmpeg as Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ matrix.archive_name }}
-          if-no-files-found: error
-          archive: false
-
   # Windows 向けのサードパーティーライブラリのビルド
   build-windows:
-    needs: build-ffmpeg
     runs-on: windows-2022
     steps:
-
-      # MMT/TLV 対応済み FFmpeg のクロスコンパイル成果物をダウンロード
-      - name: Download Patched FFmpeg
-        uses: actions/download-artifact@v8
-        with:
-          # archive: false の Artifact 名はアップロード対象のファイル名になる
-          name: ffmpeg-mmt-win64.zip
-          path: .
 
       # MSBuild を PATH に追加
       - name: Add MSBuild to PATH
@@ -168,6 +78,29 @@ jobs:
       # サードパーティーライブラリの配置フォルダを作成
       - name: Create Thirdparty Folder
         run: mkdir thirdparty/
+
+      - name: Checkout tlvdemux
+        uses: actions/checkout@v4
+        with:
+          repository: makeding/tlvdemux
+          ref: ${{ env.TLVDEMUX_COMMIT_HASH }}
+          path: tlvdemux
+
+      - name: Build standalone tlvdemux
+        shell: bash
+        run: |
+          vcpkg install zlib:x64-mingw-static --triplet x64-mingw-static
+          cmake -S tlvdemux -B tlvdemux/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$(cygpath -m "$VCPKG_INSTALLATION_ROOT")/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=x64-mingw-static -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+            -DBUILD_TESTING=OFF -DBUILD_SHARED_LIBS=OFF -DZLIB_USE_STATIC_LIBS=ON \
+            "-DCMAKE_EXE_LINKER_FLAGS=-static -static-libgcc -static-libstdc++ -mconsole"
+          cmake --build tlvdemux/build --target tlvdemux-cli --parallel
+          mkdir thirdparty/tlvdemux
+          cp tlvdemux/build/tlvdemux.exe thirdparty/tlvdemux/
+          cp tlvdemux/LICENSE thirdparty/tlvdemux/License.txt
+          cp tlvdemux/build/_deps/libaribtlv-src/LICENSE thirdparty/tlvdemux/License-libaribtlv.txt
+          thirdparty/tlvdemux/tlvdemux.exe pipe --help 2>&1 | grep -F -- '--primary-layer-only'
 
       # tsreadex のビルド
       - name: Build tsreadex
@@ -221,17 +154,17 @@ jobs:
           cp akebi-https-server.exe ../thirdparty/Akebi/akebi-https-server.exe
           cp License.txt ../thirdparty/Akebi/
 
-      # FFmpeg・QSVEncC・NVEncC・VCEEncC のアーカイブの配置
-      # FFmpeg は先行 job のビルド成果物、HWEncC は公開済みアーカイブを使う
+      # FFmpeg・QSVEncC・NVEncC・VCEEncC のアーカイブのダウンロード
+      # 実際にビルドすると時間がかかりすぎるので、アーカイブをダウンロードして配置する
       - name: Download and Deploy Encoder Archives
         run: |
 
-          # FFmpeg のビルド成果物を展開
-          7z x -y ffmpeg-mmt-win64.zip
+          # FFmpeg のアーカイブのダウンロード
+          curl -fSLO https://github.com/BtbN/FFmpeg-Builds/releases/download/${{ env.FFMPEG_TAG }}/ffmpeg-n${{ env.FFMPEG_VERSION }}-win64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}.zip
+          7z x -y ffmpeg-n${{ env.FFMPEG_VERSION }}-win64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}.zip
           mkdir thirdparty/FFmpeg/
-          cp ffmpeg-*/bin/* thirdparty/FFmpeg/
-          cp ffmpeg-*/LICENSE.txt thirdparty/FFmpeg/License.txt
-          cp ffmpeg-*/doc/LICENSE-libaribtlv.txt thirdparty/FFmpeg/License-libaribtlv.txt
+          cp ffmpeg-n${{ env.FFMPEG_VERSION }}-win64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}/bin/* thirdparty/FFmpeg/
+          cp ffmpeg-n${{ env.FFMPEG_VERSION }}-win64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}/LICENSE.txt thirdparty/FFmpeg/License.txt
           rm thirdparty/FFmpeg/ffplay.exe
 
           # QSVEncC のアーカイブのダウンロード
@@ -301,7 +234,6 @@ jobs:
 
   # Linux 向けのサードパーティーライブラリのビルド
   build-linux:
-    needs: build-ffmpeg
     strategy:
       fail-fast: false  # 一つのビルドが失敗しても他のビルドは継続する
       matrix:
@@ -313,27 +245,17 @@ jobs:
             # ref: https://gregoryszorc.com/docs/python-build-standalone/main/running.html
             python_arch_name: x86_64_v2
             artifact_suffix: ''
-            ffmpeg_archive_name: ffmpeg-mmt-linux64.tar.xz
           # arm64 アーキテクチャ向けのビルド設定
           - arch: arm64
             runner: ubuntu-22.04-arm
             python_arch_name: aarch64
             artifact_suffix: '-arm'
-            ffmpeg_archive_name: ffmpeg-mmt-linuxarm64.tar.xz
     runs-on: ${{ matrix.runner }}
     steps:
 
       # build_thirdparty.yaml から参照する script / patch を使うため、リポジトリをチェックアウト
       - name: Checkout Repository
         uses: actions/checkout@v4
-
-      # アーキテクチャごとの MMT/TLV 対応済み FFmpeg ビルド成果物をダウンロード
-      - name: Download Patched FFmpeg
-        uses: actions/download-artifact@v8
-        with:
-          # archive: false の Artifact 名はアップロード対象のファイル名になる
-          name: ${{ matrix.ffmpeg_archive_name }}
-          path: .
 
       # Docker Buildx のセットアップ
       - name: Set up Docker Buildx
@@ -365,6 +287,27 @@ jobs:
       # サードパーティーライブラリの配置フォルダを作成
       - name: Create Thirdparty Folder
         run: mkdir thirdparty/
+
+      - name: Checkout tlvdemux
+        uses: actions/checkout@v4
+        with:
+          repository: makeding/tlvdemux
+          ref: ${{ env.TLVDEMUX_COMMIT_HASH }}
+          path: tlvdemux
+
+      - name: Build standalone tlvdemux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build zlib1g-dev
+          cmake -S tlvdemux -B tlvdemux/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF -DBUILD_SHARED_LIBS=OFF -DZLIB_USE_STATIC_LIBS=ON \
+            "-DCMAKE_EXE_LINKER_FLAGS=-static -static-libgcc -static-libstdc++"
+          cmake --build tlvdemux/build --target tlvdemux-cli --parallel
+          install -Dm755 tlvdemux/build/tlvdemux thirdparty/tlvdemux/tlvdemux.elf
+          cp tlvdemux/LICENSE thirdparty/tlvdemux/License.txt
+          cp tlvdemux/build/_deps/libaribtlv-src/LICENSE thirdparty/tlvdemux/License-libaribtlv.txt
+          docker run --rm -v "$PWD/thirdparty:/thirdparty:ro" ubuntu:20.04-custom \
+            /thirdparty/tlvdemux/tlvdemux.elf pipe --help 2>&1 | grep -F -- '--primary-layer-only'
 
       # Intel Media Stack ビルド成果物のキャッシュを復元 (x64 のみ)
       # 同一バージョン構成であれば再ビルドを省略し、CI 時間を短縮する
@@ -451,13 +394,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y p7zip-full patchelf
 
-          # FFmpeg のビルド成果物を展開
-          tar xvf ${{ matrix.ffmpeg_archive_name }}
+          # FFmpeg のアーカイブのダウンロード
+          curl -fSLO https://github.com/BtbN/FFmpeg-Builds/releases/download/${{ env.FFMPEG_TAG }}/ffmpeg-n${{ env.FFMPEG_VERSION }}-linux64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}.tar.xz
+          tar xvf ffmpeg-n${{ env.FFMPEG_VERSION }}-linux64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}.tar.xz
           mkdir thirdparty/FFmpeg/
-          cp ffmpeg-*/bin/* thirdparty/FFmpeg/
-          cp -r ffmpeg-*/lib/* thirdparty/FFmpeg/
-          cp ffmpeg-*/LICENSE.txt thirdparty/FFmpeg/License.txt
-          cp ffmpeg-*/doc/LICENSE-libaribtlv.txt thirdparty/FFmpeg/License-libaribtlv.txt
+          cp ffmpeg-n${{ env.FFMPEG_VERSION }}-linux64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}/bin/* thirdparty/FFmpeg/
+          cp -r ffmpeg-n${{ env.FFMPEG_VERSION }}-linux64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}/lib/* thirdparty/FFmpeg/
+          cp ffmpeg-n${{ env.FFMPEG_VERSION }}-linux64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}/LICENSE.txt thirdparty/FFmpeg/License.txt
           rm -rf thirdparty/FFmpeg/pkgconfig
           mv thirdparty/FFmpeg/ffmpeg thirdparty/FFmpeg/ffmpeg.elf
           mv thirdparty/FFmpeg/ffprobe thirdparty/FFmpeg/ffprobe.elf
@@ -555,13 +498,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y p7zip-full patchelf
 
-          # FFmpeg のビルド成果物を展開
-          tar xvf ${{ matrix.ffmpeg_archive_name }}
+          # FFmpeg のアーカイブのダウンロード
+          curl -fSLO https://github.com/BtbN/FFmpeg-Builds/releases/download/${{ env.FFMPEG_TAG }}/ffmpeg-n${{ env.FFMPEG_VERSION }}-linuxarm64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}.tar.xz
+          tar xvf ffmpeg-n${{ env.FFMPEG_VERSION }}-linuxarm64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}.tar.xz
           mkdir thirdparty/FFmpeg/
-          cp ffmpeg-*/bin/* thirdparty/FFmpeg/
-          cp -r ffmpeg-*/lib/* thirdparty/FFmpeg/
-          cp ffmpeg-*/LICENSE.txt thirdparty/FFmpeg/License.txt
-          cp ffmpeg-*/doc/LICENSE-libaribtlv.txt thirdparty/FFmpeg/License-libaribtlv.txt
+          cp ffmpeg-n${{ env.FFMPEG_VERSION }}-linuxarm64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}/bin/* thirdparty/FFmpeg/
+          cp -r ffmpeg-n${{ env.FFMPEG_VERSION }}-linuxarm64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}/lib/* thirdparty/FFmpeg/
+          cp ffmpeg-n${{ env.FFMPEG_VERSION }}-linuxarm64-gpl-shared-${{ env.FFMPEG_MAJOR_VERSION }}/LICENSE.txt thirdparty/FFmpeg/License.txt
           rm -rf thirdparty/FFmpeg/pkgconfig
           mv thirdparty/FFmpeg/ffmpeg thirdparty/FFmpeg/ffmpeg.elf
           mv thirdparty/FFmpeg/ffprobe thirdparty/FFmpeg/ffprobe.elf
@@ -654,3 +597,39 @@ jobs:
           path: thirdparty-linux${{ matrix.artifact_suffix }}.tar.xz
           if-no-files-found: error
           archive: false
+
+  # 3 環境の成果物が揃ってから、開発版の固定ダウンロード先を更新する。
+  publish-thirdparty:
+    if: github.repository == 'makeding/HonomiTV' && github.ref == 'refs/heads/h-dev'
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: honomitv-thirdparty-release
+    steps:
+      - name: Download thirdparty archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: thirdparty-*
+          merge-multiple: true
+      - name: Verify packaged executables
+        run: |
+          listing="$(7z l -ba thirdparty-windows.7z)"
+          for tool in tlvdemux/tlvdemux FFmpeg/ffmpeg FFmpeg/ffprobe; do
+            grep -F "thirdparty/$tool.exe" <<< "$listing"
+          done
+          for archive in thirdparty-linux.tar.xz thirdparty-linux-arm.tar.xz; do
+            tar -tJf "$archive" thirdparty/tlvdemux/tlvdemux.elf thirdparty/FFmpeg/ffmpeg.elf thirdparty/FFmpeg/ffprobe.elf
+          done
+      - name: Publish thirdparty archives
+        uses: ncipollo/release-action@v1
+        with:
+          tag: thirdparty
+          commit: ${{ github.sha }}
+          name: HonomiTV Thirdparty
+          prerelease: true
+          makeLatest: false
+          allowUpdates: true
+          replacesArtifacts: true
+          artifactErrorsFailBuild: true
+          artifacts: thirdparty-windows.7z,thirdparty-linux.tar.xz,thirdparty-linux-arm.tar.xz
