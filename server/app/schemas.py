@@ -376,6 +376,7 @@ class RecordedProgram(PydanticModel):
     network_id: int | None = None  # MPEG-TS 形式かつ SDT の解析に成功した場合のみセット
     service_id: int | None = None  # MPEG-TS 形式かつ SDT の解析に成功した場合のみセット
     event_id: int | None = None  # MPEG-TS 形式かつ EIT の解析に成功した場合のみセット
+    gguide_image_available: bool | None = None  # 録画番組詳細 API で保存済み画像の有無を返す
     series_id: int | None = None  # 番組タイトル解析に成功し、かつシリーズが存在する場合のみセット
     series_broadcast_period_id: int | None = None  # 番組タイトル解析に成功し、かつシリーズが存在する場合のみセット
     title: str

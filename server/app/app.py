@@ -55,6 +55,7 @@ from app.utils.EventLoopBlockDetector import (
     StopEventLoopBlockDetector,
 )
 from app.utils.FastAPITaskUtil import repeat_every
+from app.utils.GGuide import SaveRecordedGGuideImages
 from app.utils.HardwareDevice import InitializeVAAPIHardwareDevices
 from app.utils.JellyfinClient import JellyfinClient
 from app.utils.ServerDiscovery import ServerDiscovery
@@ -307,6 +308,12 @@ async def UpdateChannelAndProgram():
     await Channel.update()
     await Channel.updateJikkyoStatus()
     await Program.update(multiprocess=True)
+
+# 予約画面を開いていなくても、録画に対応する Gガイド画像を保存する。
+@app.on_event('startup')
+@repeat_every(seconds=15 * 60, wait_first=30, logger=logging.logger)
+async def UpdateRecordedGGuideImages():
+    await SaveRecordedGGuideImages()
 
 # 30秒に1回、ニコニコ実況関連のステータスを更新する
 @app.on_event('startup')

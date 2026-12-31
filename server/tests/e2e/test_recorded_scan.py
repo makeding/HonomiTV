@@ -16,7 +16,8 @@ import pytest
 from app.constants import JST, THUMBNAILS_DIR
 from app.metadata.RecordedScanTask import RecordedScanTask
 from app.models.RecordedVideo import RecordedVideo
-from tests.conftest import FIXTURES_DIR, RECORDED_FOLDER
+from app.utils.GGuide import GetRecordedGGuideImagePath, SaveRecordedGGuideImages
+from tests.conftest import FAKE_MIRAKURUN, FIXTURES_DIR, RECORDED_FOLDER
 
 
 async def WaitUntil(condition: Callable[[], Awaitable[Any]], timeout: float = 30.0) -> Any:
@@ -199,6 +200,36 @@ async def test_manual_batch_scan__recording_is_registered_analyzed_and_hidden_wh
     response = await client.get(f'/api/videos/{recorded_program["id"]}/thumbnail')
     assert response.status_code == 200
     assert response.headers['Content-Type'] == 'image/webp'
+
+    # 実際に解析した放送回へ画像を保存し、提供元から消えた後も詳細 API から取得できる。
+    image = (FIXTURES_DIR / 'captures' / 'Capture_20190629-092455.png').read_bytes()
+    start_time = datetime.fromisoformat(recorded_program['start_time'])
+    image_path = GetRecordedGGuideImagePath(
+        recorded_program['network_id'], recorded_program['service_id'], recorded_program['event_id'], start_time,
+    )
+    FAKE_MIRAKURUN.gguide_image = image
+    FAKE_MIRAKURUN.gguide_assets = [{
+        'id': 'a' * 64, 'width': 640, 'height': 360, 'displayable': True, 'lastReceivedAt': 0,
+        'programs': [{
+            'networkId': recorded_program['network_id'], 'serviceId': recorded_program['service_id'],
+            'eventId': recorded_program['event_id'], 'startAt': int(start_time.timestamp() * 1000),
+        }],
+        'advertisements': [],
+    }]
+    try:
+        await SaveRecordedGGuideImages()
+        FAKE_MIRAKURUN.gguide_assets = []
+        FAKE_MIRAKURUN.gguide_image = None
+        response = await client.get(f'/api/videos/{recorded_program["id"]}')
+        assert response.json()['gguide_image_available'] is True
+        response = await client.get(f'/api/videos/{recorded_program["id"]}/gguide-image')
+        assert response.status_code == 200
+        assert response.headers['Content-Type'] == 'image/png'
+        assert response.content == image
+    finally:
+        FAKE_MIRAKURUN.gguide_assets = []
+        FAKE_MIRAKURUN.gguide_image = None
+        await image_path.unlink(missing_ok=True)
 
     # 録画ファイルを消すと、録画番組は一覧からも個別の取得からも隠れる
     recorded_path.unlink()

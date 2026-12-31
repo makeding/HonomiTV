@@ -102,7 +102,15 @@ class MockMirakurun:
 
                 # パスごとに返す内容を決める (チューナーは空にする)
                 body: Any
-                if self.path == '/api/services':
+                if self.path.startswith('/api/gguide/assets/') and mock.gguide_image is not None:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'image/png')
+                    self.end_headers()
+                    self.wfile.write(mock.gguide_image)
+                    return
+                if self.path == '/api/gguide/assets':
+                    body = mock.gguide_assets
+                elif self.path == '/api/services':
                     body = mock.SERVICES
                 elif self.path == '/api/programs':
                     mock.programs_requested.set()
@@ -134,6 +142,10 @@ class MockMirakurun:
         # /api/programs に返す番組情報 (Mirakurun の /api/programs の形式)
         ## サーバーの起動時は空にしておき、番組情報の更新処理のテスト側で tests/fixtures/programs/ の mirakurun-programs.json の内容を設定する
         self.programs: list[dict[str, Any]] = []
+
+        # テストが指定した Gガイド素材を返す。
+        self.gguide_assets: list[dict[str, Any]] = []
+        self.gguide_image: bytes | None = None
 
         # /api/programs へのリクエストを受け付けたときにセットするイベント
         ## 別プロセスで実行される番組情報の更新処理が、番組情報の取得まで到達したことをテスト側で検知するために使う

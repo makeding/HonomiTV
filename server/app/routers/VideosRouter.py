@@ -48,6 +48,7 @@ from app.streams.RecordingPlaybackTracker import (
 )
 from app.utils.DisconnectAwareFileResponse import DisconnectAwareFileResponse
 from app.utils.DriveIOLimiter import DriveIOLimiter
+from app.utils.GGuide import GetRecordedGGuideImagePath
 from app.utils.JikkyoClient import JikkyoClient
 from app.utils.ProcessLimiter import ProcessLimiter
 from app.utils.RecordedWebVTTSidecar import RecordedWebVTTSidecar
@@ -1493,7 +1494,42 @@ async def VideoAPI(
     # 録画中は DB の初回解析値ではなく、ファイル内で観測できた最新のメディア時間をレスポンスへ反映する。
     await ApplyRecordingPlaybackSnapshot(recorded_program)
 
-    return recorded_program
+    result = schemas.RecordedProgram.model_validate(recorded_program)
+    if result.network_id is not None and result.service_id is not None and result.event_id is not None:
+        image_path = GetRecordedGGuideImagePath(result.network_id, result.service_id, result.event_id, result.start_time)
+        result.gguide_image_available = await image_path.is_file()
+    else:
+        result.gguide_image_available = False
+    return result
+
+
+@router.get(
+    '/{video_id}/gguide-image',
+    summary = '録画番組の Gガイド画像 API',
+    response_class = Response,
+)
+async def RecordedGGuideImageAPI(
+    recorded_program: Annotated[RecordedProgram, Depends(GetRecordedProgram)],
+) -> Response:
+    """録画番組に対応する保存済み画像を返す。
+
+    Args:
+        recorded_program: 録画番組。
+
+    Returns:
+        Response: 保存済みの PNG または JPEG 画像。
+    """
+    if recorded_program.network_id is None or recorded_program.service_id is None or recorded_program.event_id is None:
+        raise HTTPException(404, 'GGuide image not found')
+    image_path = GetRecordedGGuideImagePath(
+        recorded_program.network_id, recorded_program.service_id, recorded_program.event_id, recorded_program.start_time,
+    )
+    try:
+        content = await image_path.read_bytes()
+    except FileNotFoundError as error:
+        raise HTTPException(404, 'GGuide image not found') from error
+    media_type = 'image/jpeg' if content.startswith(b'\xff\xd8\xff') else 'image/png'
+    return Response(content, media_type=media_type, headers={'X-Content-Type-Options': 'nosniff'})
 
 
 @router.get(
