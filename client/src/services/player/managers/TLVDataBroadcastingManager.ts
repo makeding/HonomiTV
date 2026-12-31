@@ -129,8 +129,8 @@ type ReceiverInfo = {
  * MSE 接続済みの video を iframe へ移動すると Chromium が MediaSource を閉じるため、
  * DOM の親子関係は維持したまま位置と大きさだけを更新する。
  *
- * 通常は iframe の背面 (z=1) に置く。既定寸法の object を前景 wrapper が映像窓として包む
- * 放送ページだけは、iframe と同じ z=2 の後続 sibling にして映像窓を前へ戻す。
+ * 全画面映像では操作案内を重ねるため iframe の背面 (z=1) に置く。
+ * 放送ページの背景に埋め込む小窓だけは、前景指定に従って映像を手前に戻す。
  */
 class DPlayerMediaPlaneAdapter implements AribMediaPlaneAdapter {
 
@@ -182,6 +182,8 @@ class DPlayerMediaPlaneAdapter implements AribMediaPlaneAdapter {
         this.managed_video = video;
 
         const percent = (value: number, extent: number): string => `${value / extent * 100}%`;
+        const fullscreen = plane.x === 0 && plane.y === 0 &&
+            plane.width === plane.screenWidth && plane.height === plane.screenHeight;
         Object.assign(video.style, {
             position: 'absolute',
             left: percent(plane.x, plane.screenWidth),
@@ -195,7 +197,7 @@ class DPlayerMediaPlaneAdapter implements AribMediaPlaneAdapter {
             objectFit: 'contain',
             background: '#000',
             pointerEvents: 'none',
-            zIndex: plane.layer.externalPlacement === 'above-application' ? '2' : '1',
+            zIndex: !fullscreen && plane.layer.externalPlacement === 'above-application' ? '2' : '1',
         });
     }
 
