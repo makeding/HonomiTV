@@ -85,6 +85,7 @@
                 </v-btn>
             </div>
             <div v-if="userStore.is_logged_in === true">
+                <LoginSessions v-if="userStore.user" :key="userStore.user.id" />
                 <div class="settings__item settings__item--switch">
                     <label class="settings__item-heading" for="sync_settings">設定をデバイス間で同期する</label>
                     <label class="settings__item-label" for="sync_settings">
@@ -212,6 +213,7 @@ import { mapStores } from 'pinia';
 import { defineComponent } from 'vue';
 import { VForm } from 'vuetify/components';
 
+import LoginSessions from '@/components/Settings/LoginSessions.vue';
 import Message from '@/message';
 import Settings from '@/services/Settings';
 import useSettingsStore, { getSyncableClientSettings, hashClientSettings } from '@/stores/SettingsStore';
@@ -222,6 +224,7 @@ import SettingsBase from '@/views/Settings/Base.vue';
 export default defineComponent({
     name: 'Settings-Account',
     components: {
+        LoginSessions,
         SettingsBase,
     },
     data() {

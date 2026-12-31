@@ -554,8 +554,59 @@ class DeviceAuthApprovalRequest(BaseModel):
     user_code: Annotated[str, Field(min_length=8, max_length=8)]
 
 
+class DeviceAuthPreview(BaseModel):
+    device_name: str
+    ip_address: str | None
+    different_ip: bool
+    expires_at: datetime
+
+
+class LoginSession(BaseModel):
+    id: int
+    device_name: str
+    login_method: Literal['Password', 'Pairing', 'Legacy']
+    ip_address: str | None
+    is_current: bool
+    capabilities: list[str]
+    honolink_enabled: bool
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+
+
 class DeviceAuthTokenRequest(BaseModel):
     device_code: Annotated[str, Field(min_length=32, max_length=100)]
+    capabilities: list[str] = []
+
+
+class HonoLinkSettings(BaseModel):
+    enabled: bool
+
+
+class HonoLinkSettingsUpdate(HonoLinkSettings):
+    accepted_disclaimer: bool = False
+
+
+class HonoLinkUpgrade(BaseModel):
+    public_key: Annotated[str, Field(pattern='^[A-Za-z0-9_-]{43}$')]
+
+
+class HonoLinkInvitation(BaseModel):
+    pin: str
+    public_key: str
+
+
+class HonoLinkClaim(BaseModel):
+    pin: Annotated[str, Field(pattern='^[A-HJ-NP-Z2-9]{8}$')]
+    session_id: int | None = None
+
+
+class HonoLinkAttempt(BaseModel):
+    id: str
+    state: Literal['connecting', 'verify', 'pending', 'connected', 'failed']
+    device_name: str | None = None
+    verification: str | None = None
+    error: str | None = None
 
 # ***** Komorebi リモートコントロール *****
 

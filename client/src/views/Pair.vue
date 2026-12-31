@@ -10,7 +10,7 @@
                 </div>
                 <h1 id="pair-title">連携が完了しました</h1>
                 <p class="pair-complete__message">
-                    <strong>{{userStore.user?.name}}</strong> としてテレビを連携しました。<br>
+                    <strong>{{userStore.user?.name}}</strong> として「{{device?.device_name}}」を許可しました。<br>
                     テレビの画面に戻ってください。このページは閉じて問題ありません。
                 </p>
                 <p v-if="closeBlocked" class="pair-complete__hint">
@@ -21,6 +21,9 @@
                         このページを閉じる
                     </v-btn>
                     <div class="pair-complete__sub-actions">
+                        <v-btn variant="tonal" to="/settings/account/">
+                            ログイン中の端末を管理
+                        </v-btn>
                         <v-btn class="pair-home-btn" variant="tonal" to="/tv/">
                             HonomiTV を開く
                         </v-btn>
@@ -31,7 +34,7 @@
                 </div>
             </div>
             <div v-else class="pair-body">
-                <h1 id="pair-title">HonoRebi を連携</h1>
+                <h1 id="pair-title">Honorebi を連携</h1>
                 <div class="pair-profile" aria-live="polite" :aria-busy="checkingAccount">
                     <template v-if="checkingAccount">
                         <img class="pair-profile__icon" src="/assets/images/account-icon-default.png" alt="">
@@ -60,19 +63,33 @@
                     </template>
                 </div>
                 <form class="pair-form" @submit.prevent="approve">
-                    <p>このテレビを連携するコードを確認してください。</p>
+                    <p>テレビに表示された 8 文字のコードと照らし合わせて、連携する端末を確認してください。</p>
                     <v-text-field v-model="formattedCode" class="pair-code-input" label="ペアリングコード"
                         placeholder="ABCD EFGH" autocomplete="one-time-code" autocapitalize="characters"
                         color="primary" variant="outlined" :disabled="checkingAccount || loading"
-                        :spellcheck="false" />
+                        :spellcheck="false" hide-details />
                     <div class="pair-feedback" aria-live="polite">
+                        <div v-if="device && !success" class="pair-device">
+                            <Icon icon="fluent:tv-24-regular" width="32" aria-hidden="true" />
+                            <div>
+                                <strong>{{device.device_name}}</strong>
+                                <span v-if="device.ip_address">接続元 {{device.ip_address}}</span>
+                                <span>有効期限 {{dayjs(device.expires_at).format('HH:mm:ss')}}</span>
+                            </div>
+                        </div>
+                        <v-alert v-if="device?.different_ip" type="warning" variant="tonal" density="compact">
+                            接続元の IP アドレスが異なります。ご自身が操作している端末か確認してください。
+                        </v-alert>
+                        <p v-if="device" class="pair-note">許可すると、この端末からアカウントの視聴履歴や設定にアクセスできます。</p>
+                        <span v-if="checkingDevice">端末を確認しています…</span>
                         <v-alert v-if="message" type="error">{{message}}</v-alert>
+                        <v-btn v-if="message && !device" variant="text" @click="checkDevice">再試行</v-btn>
                     </div>
                     <v-btn v-if="!checkingAccount && !userStore.is_logged_in && !accountError" class="pair-submit"
                         color="secondary" variant="flat" height="52" :to="loginPath">ログイン</v-btn>
                     <v-btn v-else class="pair-submit" color="secondary" variant="flat" height="52" type="submit"
-                        :loading="loading" :disabled="checkingAccount || !userStore.is_logged_in || code.length !== 8">
-                        このテレビを許可
+                        :loading="loading" :disabled="checkingAccount || !userStore.is_logged_in || !device">
+                        この端末を許可
                     </v-btn>
                 </form>
             </div>
@@ -81,12 +98,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 
-import DeviceAuth from '@/services/DeviceAuth';
+import DeviceAuth, { type IDeviceAuthPreview } from '@/services/DeviceAuth';
 import useUserStore from '@/stores/UserStore';
-import Utils from '@/utils';
+import Utils, { dayjs } from '@/utils';
 
 const route = useRoute();
 const userStore = useUserStore();
@@ -100,15 +117,42 @@ const formattedCode = computed({
         message.value = '';
     },
 });
-const loginPath = computed(() => `/login/?return=${encodeURIComponent(route.fullPath)}`);
+const loginPath = computed(() => {
+    const original = String(route.query.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const path = original === code.value ? route.fullPath : `/pair/?code=${code.value}`;
+    return `/login/?return=${encodeURIComponent(path)}`;
+});
 const checkingAccount = ref(true);
 const accountError = ref('');
 const loading = ref(false);
 const message = ref('');
 const success = ref(false);
 const closeBlocked = ref(false);
+const device = ref<IDeviceAuthPreview | null>(null);
+const checkingDevice = ref(false);
+let lookup = 0;
 
 onMounted(loadAccount);
+watch([code, checkingAccount, () => userStore.user?.id], checkDevice, {flush: 'sync'});
+
+async function checkDevice() {
+    const request = ++lookup;
+    device.value = null;
+    checkingDevice.value = false;
+    if (checkingAccount.value || !userStore.user || code.value.length !== 8) return;
+    checkingDevice.value = true;
+    message.value = '';
+    try {
+        const preview = await DeviceAuth.preview(code.value);
+        if (request !== lookup) return;
+        device.value = preview;
+        if (!preview) message.value = 'コードが無効か、有効期限が切れています。テレビで連携画面を開き直してください。';
+    } catch {
+        if (request === lookup) message.value = '端末を確認できませんでした。接続を確認して再試行してください。';
+    } finally {
+        if (request === lookup) checkingDevice.value = false;
+    }
+}
 
 async function loadAccount() {
     checkingAccount.value = true;
@@ -126,17 +170,22 @@ async function loadAccount() {
     }
 }
 
-function signOut() {
+async function signOut() {
     if (loading.value) return;
     // 設定画面と同じストア処理を使い、コードとログイン後の戻り先は保持する。
-    userStore.logout();
+    loading.value = true;
+    try {
+        await userStore.logout();
+    } finally {
+        loading.value = false;
+    }
     success.value = false;
     closeBlocked.value = false;
     message.value = '';
 }
 
 async function approve() {
-    if (checkingAccount.value || !userStore.is_logged_in || code.value.length !== 8 || loading.value || success.value) return;
+    if (!device.value || checkingAccount.value || !userStore.is_logged_in || loading.value || success.value) return;
     loading.value = true;
     message.value = '';
     closeBlocked.value = false;
@@ -176,8 +225,8 @@ function pairAnother() {
     padding: 48px 24px;
 }
 .pair-content { width: 100%; max-width: 480px; }
-.pair-logo { display: block; width: 200px; max-width: 60%; height: auto; margin: 0 auto 32px; }
-h1 { font-size: 1.65rem; font-weight: 700; text-align: center; margin-bottom: 28px; }
+.pair-logo { display: block; width: 168px; max-width: 60%; height: auto; margin: 0 auto 20px; }
+h1 { font-size: 1.55rem; font-weight: 700; text-align: center; margin-bottom: 20px; }
 .pair-complete {
     display: flex;
     flex-direction: column;
@@ -245,7 +294,12 @@ h1 { font-size: 1.65rem; font-weight: 700; text-align: center; margin-bottom: 28
     text-align: center;
     text-transform: uppercase;
 }
-.pair-feedback { min-height: 96px; padding-bottom: 16px; }
+.pair-feedback { padding: 16px 0; display: grid; gap: 12px; }
+.pair-device { display: flex; gap: 16px; align-items: center; overflow-wrap: anywhere; }
+.pair-device > div { display: grid; gap: 3px; }
+.pair-device > svg { flex-shrink: 0; }
+.pair-device span, .pair-note { color: rgb(var(--v-theme-on-background), 0.76); font-size: 0.875rem; }
+.pair-complete__message { overflow-wrap: anywhere; }
 .pair-submit { width: 100%; }
 @media (max-width: 400px) {
     .pair-page { padding: 32px 20px; }

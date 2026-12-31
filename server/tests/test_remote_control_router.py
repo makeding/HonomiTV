@@ -1,6 +1,6 @@
 import asyncio
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import FastAPI
@@ -37,6 +37,13 @@ class RemoteControlRouterTest(unittest.TestCase):
             with TestClient(app, client=('192.168.1.2', 50000)) as client, \
                     patch('app.routers.RemoteControlRouter.IsLocalVisitor', return_value=True):
                 self.assertEqual(client.get('/api/remote/devices').json()['devices'][0]['device_id'], 'tv')
+                # トンネルの出口が LAN でも、外出先の未認証端末には一覧も操作も許可しない。
+                remote = {'X-HonomiTV-Remote': '1'}
+                self.assertEqual(client.get('/api/remote/devices', headers=remote).status_code, 401)
+                self.assertEqual(client.post('/api/remote/devices/tv/commands', headers=remote, json={'type': 'VolumeUp'}).status_code, 401)
+                with client.websocket_connect('/api/remote/devices/ws', headers=remote) as subscriber:
+                    subscriber.send_json({'type': 'Authenticate', 'token': None})
+                    self.assertEqual(subscriber.receive()['code'], 1008)
                 response = client.post('/api/remote/devices/tv/commands', json={'type': 'SelectSource', 'source_id': 'hdmi'})
                 self.assertEqual(response.status_code, 200)
                 websocket.send_json.assert_awaited_once_with({
@@ -60,7 +67,9 @@ class RemoteControlRouterTest(unittest.TestCase):
         )
         payload = {'type': 'OpenLive', 'display_channel_id': 'jellyfin-upstream-channel'}
         try:
-            with TestClient(app, client=('203.0.113.1', 50000)) as client, patch('app.routers.UsersRouter.User.filter') as users:
+            login = MagicMock(revoked=False, last_seen_at=datetime.now(JST), expires_at=datetime.now(JST) + timedelta(days=1))
+            with TestClient(app, client=('203.0.113.1', 50000)) as client, patch('app.routers.UsersRouter.User.filter') as users, \
+                    patch('app.routers.UsersRouter.LoginSession.get_or_create', AsyncMock(return_value=(login, False))):
                 users.return_value.get_or_none = AsyncMock(return_value=MagicMock(id=1))
                 response = client.post('/api/remote/devices/living-room/commands', json=payload,
                     headers={'Authorization': f'Bearer {GenerateAccessToken(1)}'})

@@ -1,0 +1,416 @@
+"""HonoLink の待ち合わせと、ログインごとの直接接続を管理する。"""
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import socket
+from datetime import datetime
+from typing import Any
+
+import aiohttp
+import anyio
+from aiortc import (
+    RTCConfiguration,
+    RTCDataChannel,
+    RTCIceServer,
+    RTCPeerConnection,
+    RTCSessionDescription,
+)
+from aiortc.exceptions import InvalidStateError
+from cryptography.exceptions import InvalidSignature, InvalidTag
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+from fastapi import HTTPException
+from starlette.types import ASGIApp
+
+from app import logging, schemas
+from app.constants import DATA_DIR, JST, JWT_SECRET_KEY, TEST_SUFFIX
+from app.models.LoginSession import LoginSession
+from app.models.User import User
+from app.utils.HonoLinkCipher import HonoLinkCipher
+from app.utils.HonoLinkTransport import HonoLinkStream
+from app.utils.LoginSessions import TokenHash
+
+
+SIGNAL_URL = 'wss://hono.fleth.link/v1/pair'
+ALTERNATE_URL = 'wss://honolink-api.huggy.moe/v1/pair'
+ICE_SERVERS = [RTCIceServer('stun:stun.cloudflare.com:3478')]
+BINDING_CIPHER = Fernet(base64.urlsafe_b64encode(hashlib.sha256(f'honolink:{JWT_SECRET_KEY}'.encode()).digest()))
+NETWORK_ERRORS = (aiohttp.ClientError, OSError, TimeoutError, InvalidStateError, InvalidSignature, InvalidTag, ValueError, KeyError, HTTPException)
+ATTEMPTS: dict[str, 'Host'] = {}
+ONLINE: dict[int, 'Host'] = {}
+ENABLED_FILE = anyio.Path(DATA_DIR / f'honolink{TEST_SUFFIX}.enabled')
+SETTINGS_LOCK = asyncio.Lock()
+enabled = False
+
+
+def Encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode().rstrip('=')
+
+
+def Decode(value: object) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError('encoding')
+    data = base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+    if Encode(data) != value:
+        raise ValueError('encoding')
+    return data
+
+
+class Host:
+    """1 ログインの認証、確認画面と WebRTC 接続の寿命を所有する。"""
+
+    def __init__(self, app: ASGIApp, user_id: int, owner: str, login: LoginSession | None):
+        self.app = app
+        self.user_id = user_id
+        self.owner = owner
+        self.login = login
+        self.status = schemas.HonoLinkAttempt(id=secrets.token_urlsafe(24), state='connecting')
+        self.approved = asyncio.Event()
+        self.invitation: asyncio.Future[str] | None = None
+        self.task: asyncio.Task[None] | None = None
+        self.expiry_task: asyncio.Task[None] | None = None
+        self.ws: aiohttp.ClientWebSocketResponse | None = None
+        self.pc: RTCPeerConnection | None = None
+        self.binding = ''
+        self.peer = ''
+        if login is not None and login.honolink_binding:
+            record = json.loads(BINDING_CIPHER.decrypt(login.honolink_binding.encode()))
+            self.key = Ed25519PrivateKey.from_private_bytes(Decode(record['key']))
+            self.peer = record['peer']
+            self.binding = record['session']
+        else:
+            self.key = Ed25519PrivateKey.generate()
+        self.public = Encode(self.key.public_key().public_bytes_raw())
+
+    async def send(self, action: str, **fields: Any) -> None:
+        assert self.ws is not None
+        await self.ws.send_json({'type': action, 'request_id': secrets.token_hex(12), **fields})
+
+    async def receive(self, event: str) -> dict[str, Any]:
+        assert self.ws is not None
+        while True:
+            msg = await self.ws.receive()
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                raise ConnectionError('disconnected')
+            frame = json.loads(msg.data)
+            if not isinstance(frame, dict):
+                raise ValueError('frame')
+            if frame['type'] == event:
+                return frame
+            if frame['type'] == 'error':
+                raise ValueError(frame['code'])
+            if frame['type'] not in ('pending', 'sent', 'closed'):
+                raise ConnectionError('unexpected_event')
+
+    async def connect(self, client: aiohttp.ClientSession) -> None:
+        if not enabled:
+            raise PermissionError('HONOLINK_DISABLED')
+        try:
+            async with asyncio.timeout(8):
+                self.ws = await client.ws_connect(SIGNAL_URL, heartbeat=25, max_msg_size=65536)
+        except (aiohttp.ClientConnectionError, TimeoutError, aiohttp.WSServerHandshakeError) as ex:
+            if isinstance(ex, aiohttp.WSServerHandshakeError) and ex.status < 500:
+                raise
+            async with asyncio.timeout(8):
+                self.ws = await client.ws_connect(ALTERNATE_URL, heartbeat=25, max_msg_size=65536)
+        challenge = await self.receive('challenge')
+        message = f"HonoLink/v1/device\nhonomitv-honorebi\nhonomitv\n{self.public}\n{challenge['nonce']}"
+        await self.send(
+            'auth', application_id='honomitv', applet_id='honomitv-honorebi',
+            public_key=self.public, signature=Encode(self.key.sign(message.encode())),
+        )
+        await self.receive('ready')
+
+    async def negotiate(self, match: dict[str, Any], pairing: bool) -> asyncio.Event:
+        from app.routers.UsersRouter import IssueLogin
+
+        cid = match['connection_id']
+        peer = match['public_key']
+        if not isinstance(cid, str) or (self.peer and self.peer != peer):
+            raise ValueError('peer')
+        peer_key = Ed25519PublicKey.from_public_bytes(Decode(peer))
+
+        async def ReceiveHandshake() -> bytes:
+            frame = await self.receive('handshake')
+            if frame['connection_id'] != cid:
+                raise ValueError('connection_id')
+            return Decode(frame['data'])
+
+        async def SendHandshake(data: bytes) -> None:
+            await self.send('handshake', connection_id=cid, data=Encode(data))
+
+        async with asyncio.timeout(30):
+            cipher = await HonoLinkCipher.negotiate(
+                cid, pairing, peer, self.public, self.key, peer_key, ReceiveHandshake, SendHandshake,
+            )
+
+        async def SendSignal(kind: str, **fields: Any) -> None:
+            encrypted = cipher.seal({'type': kind, **fields})
+            await self.send('signal', connection_id=cid, ciphertext=Encode(encrypted))
+
+        async def ReceiveSignal(kind: str) -> dict[str, Any]:
+            frame = await self.receive('signal')
+            if frame['connection_id'] != cid:
+                raise ValueError('connection_id')
+            return cipher.open(Decode(frame['ciphertext']), kind)
+
+        # 宅内で交換した公開鍵が一致する場合だけ、既存のログインに接続先を追加する。
+        # ここでは端末名やトークンを送信せず、視聴用の ICE / WebRTC も起動しない。
+        if self.invitation is not None:
+            assert self.login is not None
+            await ReceiveSignal('upgrade')
+            await SendSignal('accepted')
+            await self.send('confirm', connection_id=cid)
+            bound = await self.receive('bound')
+            if bound['connection_id'] != cid:
+                raise ValueError('binding')
+            self.binding = bound['session']
+            await self.saveBinding(self.login)
+            await SendSignal('enabled')
+            await self.receive('sent')
+            self.invitation = None
+            self.status.state = 'connected'
+            # 宅内での通信は従来の経路を保ち、外出先からの探索を待ち受ける。
+            completed = asyncio.Event()
+            completed.set()
+            return completed
+
+        # 初回は双方で照合が完了してから ICE 候補を交換する。公開側の承認通知とは独立して扱う。
+        if pairing:
+            device = await ReceiveSignal('device')
+            if not isinstance(device.get('name'), str) or not 1 <= len(device['name'].strip()) <= 100:
+                raise ValueError('device')
+            self.status.device_name = device['name'].strip()
+            self.status.verification = cipher.verification
+            self.status.state = 'verify'
+            await SendSignal('host', name=socket.gethostname())
+            # 画面での確認中も切断を検知する。テレビの許可は家庭側の許可を受け取った後に届く。
+            local = asyncio.create_task(self.approved.wait())
+            remote = asyncio.create_task(ReceiveSignal('approved'))
+            try:
+                await asyncio.wait((local, remote), return_when=asyncio.FIRST_COMPLETED)
+                if remote.done():
+                    await remote
+                    raise ValueError('premature_approval')
+                await SendSignal('approved')
+                await remote
+            finally:
+                local.cancel()
+                remote.cancel()
+                await asyncio.gather(local, remote, return_exceptions=True)
+
+        # 各接続固有の認証済みハンドシェイクを SDP 署名とログインの確認にも結び付ける。
+        prefix = f'HonoLink/e2e/1/sdp\n{cipher.context.hex()}\n'
+        pc = self.pc = RTCPeerConnection(RTCConfiguration(iceServers=ICE_SERVERS))
+        control: asyncio.Future[RTCDataChannel] = asyncio.get_running_loop().create_future()
+        inbox: asyncio.Queue[str] = asyncio.Queue(maxsize=8)
+        disconnected = asyncio.Event()
+        token = ''
+        streams: set[asyncio.Task[None]] = set()
+
+        @pc.on('connectionstatechange')
+        def StateChanged() -> None:
+            if pc.connectionState in ('failed', 'closed'):
+                disconnected.set()
+
+        @pc.on('datachannel')
+        def Channel(channel: RTCDataChannel) -> None:
+            if channel.label == 'control' and not control.done():
+                channel.on('message', inbox.put_nowait)
+                channel.on('close', disconnected.set)
+                control.set_result(channel)
+            elif token and channel.label in ('http', 'ws'):
+                stream = HonoLinkStream(self.app, channel, token)
+                streams.add(stream.task)
+                stream.task.add_done_callback(streams.discard)
+            else:
+                channel.close()
+
+        # DTLS フィンガープリントを含む SDP 全体に署名し、探索サービス上の端末鍵に結び付ける。
+        async with asyncio.timeout(45):
+            signal = await ReceiveSignal('offer')
+            offer = signal['sdp']
+            if not isinstance(offer, str):
+                raise ValueError('offer')
+            peer_key.verify(Decode(signal['signature']), (prefix + 'offer\n' + offer).encode())
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=offer, type='offer'))
+            await pc.setLocalDescription(await pc.createAnswer())
+            local = pc.localDescription
+            assert local is not None
+            answer = local.sdp
+            signature = self.key.sign((prefix + 'answer\n' + answer).encode())
+            await SendSignal('answer', sdp=answer, signature=Encode(signature))
+            dc = await control
+            hello = json.loads(await inbox.get())
+            if hello['type'] != 'hello' or 'honolink' not in hello.get('capabilities', []):
+                raise ValueError('capability')
+            name = hello['device_name'].strip()
+            if not 1 <= len(name) <= 100 or (pairing and name != self.status.device_name):
+                raise ValueError('device')
+            transcript = (prefix + offer + '\n' + answer).encode()
+            proof = ''
+            if self.login:
+                proof = hmac.digest(bytes.fromhex(self.login.token_hash), transcript, 'sha256').hex()
+            dc.send(json.dumps({'type': 'host', 'name': socket.gethostname(), 'proof': proof}))
+
+        if pairing:
+            # 利用者が確認したブラウザのログインが失効していれば新しいログインも発行しない。
+            if not await LoginSession.filter(token_hash=self.owner, user_id=self.user_id, revoked=False, expires_at__gt=datetime.now(JST)).exists():
+                raise ValueError('expired')
+            dc.send('{"type":"approved"}')
+            await self.send('confirm', connection_id=cid)
+            vote = json.loads(await inbox.get())
+            if vote['type'] != 'approved':
+                raise ValueError('approval')
+            bound = await self.receive('bound')
+            if bound['connection_id'] != cid:
+                raise ValueError('binding')
+            self.binding, self.peer = bound['session'], peer
+        else:
+            vote = json.loads(await asyncio.wait_for(inbox.get(), timeout=15))
+            if vote['type'] != 'resume':
+                raise ValueError('resume')
+
+        user = await User.get(id=self.user_id)
+        if self.login is None:
+            issued = await IssueLogin(self.user_id, name, 'Pairing', None, honolink_capable=True)
+            self.login = await LoginSession.get(token_hash=TokenHash(issued.access_token))
+            credential = issued.access_token
+        else:
+            credential = vote['token']
+            if not hmac.compare_digest(self.login.token_hash, TokenHash(credential)):
+                raise ValueError('login')
+            from app.routers.UsersRouter import GetCurrentUser
+            await GetCurrentUser(credential)
+
+        login = self.login
+        if pairing:
+            await self.saveBinding(login)
+        elif ONLINE.get(login.id) is not self:
+            raise ValueError('revoked')
+        token = credential
+        dc.send(json.dumps({'type': 'connected', 'token': token, 'user_id': user.id, 'user_name': user.name}))
+        self.status.state = 'connected'
+        if pairing:
+            asyncio.get_running_loop().call_later(60, ATTEMPTS.pop, self.status.id, None)
+        # 直接接続の確立後はシグナリングの切断で視聴を中断しない。
+        assert self.ws is not None
+        await self.ws.close()
+        return disconnected
+
+    async def saveBinding(self, login: LoginSession) -> None:
+        record = json.dumps({'session': self.binding, 'peer': self.peer, 'key': Encode(self.key.private_bytes_raw())})
+        encrypted = BINDING_CIPHER.encrypt(record.encode()).decode()
+        if not enabled or not await LoginSession.filter(
+            id=login.id, revoked=False, expires_at__gt=datetime.now(JST), honolink_binding=None,
+        ).update(honolink_binding=encrypted):
+            raise ValueError('revoked')
+        ONLINE[login.id] = self
+        EndAtExpiry(self, login)
+
+    async def run(self, pin: str | None = None) -> None:
+        try:
+            async with aiohttp.ClientSession() as client:
+                while enabled:
+                    try:
+                        if self.invitation is not None:
+                            async with asyncio.timeout(60):
+                                await self.connect(client)
+                                await self.send('register')
+                                waiting = await self.receive('waiting')
+                                self.invitation.set_result(waiting['pin'])
+                                await self.negotiate(await self.receive('matched'), True)
+                                ATTEMPTS.pop(self.status.id, None)
+                            continue
+                        elif pin is not None:
+                            async with asyncio.timeout(300):
+                                await self.connect(client)
+                                await self.send('claim', pin=pin)
+                                match = await self.receive('matched')
+                                disconnected = await self.negotiate(match, True)
+                            pin = None
+                        else:
+                            await self.connect(client)
+                            disconnected = await self.negotiate(await self.receive('found'), False)
+                        await disconnected.wait()
+                    except NETWORK_ERRORS as ex:
+                        if pin is not None or self.invitation is not None:
+                            self.status.error = 'rate_limited' if str(ex) == 'rate_limited' else 'connection_failed'
+                            self.status.state = 'failed'
+                            return
+                        # 許可された端末の待ち受けだけを再開する。
+                        await asyncio.sleep(5)
+                    finally:
+                        if self.pc is not None:
+                            await self.pc.close()
+                            self.pc = None
+                        if self.ws is not None:
+                            await self.ws.close()
+                            self.ws = None
+        finally:
+            if self.invitation is not None and not self.invitation.done():
+                self.invitation.set_exception(ConnectionError('HonoLink unavailable'))
+            if self.login and ONLINE.get(self.login.id) is self:
+                del ONLINE[self.login.id]
+            if self.status.state not in ('connected', 'failed'):
+                self.status.state = 'failed'
+                self.status.error = 'connection_failed'
+            if self.status.id in ATTEMPTS:
+                asyncio.get_running_loop().call_later(60, ATTEMPTS.pop, self.status.id, None)
+
+    async def stop(self, unbind: bool) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+        if enabled and unbind and self.binding:
+            try:
+                async with asyncio.timeout(5), aiohttp.ClientSession() as client:
+                    await self.connect(client)
+                    await self.send('unbind', session=self.binding)
+                    await self.receive('unbound')
+            except NETWORK_ERRORS:
+                logging.warning('[HonoLink] Discovery unavailable during unbind; local access has been revoked.')
+
+
+def EndAtExpiry(host: Host, login: LoginSession) -> None:
+    def Expire() -> None:
+        if ONLINE.get(login.id) is host:
+            host.expiry_task = asyncio.create_task(host.stop(True))
+
+    timer = asyncio.get_running_loop().call_later((login.expires_at - datetime.now(JST)).total_seconds(), Expire)
+    if host.task is not None:
+        host.task.add_done_callback(lambda _: timer.cancel())
+
+
+async def StopLogin(login: LoginSession) -> None:
+    hosts = {host for host in ATTEMPTS.values() if host.status.state != 'connected'
+             and (host.owner == login.token_hash or (host.login is not None and host.login.id == login.id))}
+    if login.id in ONLINE:
+        hosts.add(ONLINE.pop(login.id))
+    await asyncio.gather(*(host.stop(True) for host in hosts))
+
+
+async def StopAll() -> None:
+    hosts = set(ONLINE.values()) | set(ATTEMPTS.values())
+    ATTEMPTS.clear()
+    ONLINE.clear()
+    await asyncio.gather(*(host.stop(False) for host in hosts))
+
+
+async def RestoreBindings(app: ASGIApp) -> None:
+    global enabled
+    enabled = await ENABLED_FILE.is_file()
+    if not enabled:
+        return
+    for login in await LoginSession.filter(revoked=False, expires_at__gt=datetime.now(JST), honolink_binding__not_isnull=True):
+        host = Host(app, login.user_id, '', login)
+        ONLINE[login.id] = host
+        host.task = asyncio.create_task(host.run())
+        EndAtExpiry(host, login)

@@ -70,7 +70,8 @@ async def GetCurrentAdminUserOrLocal(
     ## Host ヘッダーは外部からも自由に指定できるため、Akebi が中継したリクエストに必ず付ける X-Forwarded-For ヘッダーの有無で、
     ## Akebi を経由した外部からのアクセスではなく、同じ PC から 127.0.0.77:7010 に直接アクセスされたことを確認する
     valid_host = f'127.0.0.77:{Config().server.port + 10}'
-    if request.headers.get('host', '').strip() == valid_host and 'x-forwarded-for' not in request.headers:
+    if (request.headers.get('host', '').strip() == valid_host and 'x-forwarded-for' not in request.headers
+            and 'x-honomitv-remote' not in request.headers):
         return None
 
     # それ以外である場合、管理者ユーザーでログインしているかを確認する

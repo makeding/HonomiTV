@@ -2,6 +2,18 @@
 import Message from '@/message';
 import APIClient from '@/services/APIClient';
 
+export interface ILoginSession {
+    id: number;
+    device_name: string;
+    login_method: 'Password' | 'Pairing' | 'Legacy';
+    ip_address: string | null;
+    is_current: boolean;
+    capabilities: string[];
+    honolink_enabled: boolean;
+    created_at: string;
+    last_seen_at: string;
+    expires_at: string;
+}
 
 /** ユーザーアカウントの情報を表すインターフェイス */
 export interface IUser {
@@ -143,6 +155,24 @@ class Users {
         return response.data;
     }
 
+
+    static async fetchSessions(): Promise<ILoginSession[] | null> {
+        const response = await APIClient.get<ILoginSession[]>('/users/me/sessions');
+        if (response.type === 'error') {
+            APIClient.showGenericError(response, 'ログイン中の端末を取得できませんでした。');
+            return null;
+        }
+        return response.data;
+    }
+
+    static async revokeSession(id: number | 'current'): Promise<boolean> {
+        const response = await APIClient.delete(`/users/me/sessions/${id}`);
+        if (response.type === 'error') {
+            APIClient.showGenericError(response, '端末をログアウトできませんでした。');
+            return false;
+        }
+        return true;
+    }
 
     /**
      * 現在ログイン中のユーザーアカウントの情報を取得する

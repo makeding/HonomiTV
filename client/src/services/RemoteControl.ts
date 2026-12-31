@@ -1,5 +1,6 @@
 import Message from '@/message';
 import APIClient from '@/services/APIClient';
+import useUserStore from '@/stores/UserStore';
 import Utils from '@/utils';
 
 export interface IRemoteDevice {
@@ -207,7 +208,10 @@ class RemoteControl {
                 });
             }
         });
-        websocket.addEventListener('close', () => {
+        websocket.addEventListener('close', (event) => {
+            if (!isDisposed && event.code === 4001 && accessToken !== null && accessToken === Utils.getAccessToken()) {
+                useUserStore().logout(true);
+            }
             if (isDisposed === false) onDisconnected();
         });
 

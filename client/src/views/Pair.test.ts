@@ -6,11 +6,14 @@ import Pair from '@/views/Pair.vue';
 
 const mocks = vi.hoisted(() => ({fetchUser: vi.fn(), logout: vi.fn(), approve: vi.fn(), store: null as any, token: null as string | null}));
 vi.mock('@/stores/UserStore', () => ({default: () => mocks.store}));
-vi.mock('@/utils', () => ({default: {getAccessToken: () => mocks.token}}));
-vi.mock('@/services/DeviceAuth', () => ({default: {approve: mocks.approve}}));
+vi.mock('@/utils', () => ({default: {getAccessToken: () => mocks.token}, dayjs: () => ({format: () => '20:10:00'})}));
+vi.mock('@/services/DeviceAuth', () => ({default: {approve: mocks.approve, preview: async () => ({
+    device_name: 'リビング', ip_address: '192.168.1.3', different_ip: true, expires_at: '2027-01-01T20:10:00+09:00',
+})}}));
 vi.mock('vue-router', () => ({useRoute: () => ({query: {code: 'abcd-efgh'}, fullPath: '/pair/?code=abcd-efgh'})}));
 
 const options = {global: {stubs: {
+    Icon: true,
     'v-btn': {props: ['disabled', 'to', 'loading'], template: '<button :disabled="disabled" :data-to="to"><slot /></button>'},
     'v-text-field': {props: ['modelValue', 'disabled'], emits: ['update:modelValue'],
         template: '<input :value="modelValue" :disabled="disabled" @input="$emit(\'update:modelValue\', $event.target.value)">'},
@@ -60,6 +63,8 @@ describe('テレビ連携画面', () => {
         const closeSpy = vi.spyOn(window, 'close').mockImplementation(() => {});
         const wrapper = mount(Pair, options);
         await flushPromises();
+        expect(wrapper.text()).toContain('リビング');
+        expect(wrapper.text()).toContain('接続元の IP アドレスが異なります');
         await wrapper.get('form').trigger('submit');
         await wrapper.get('form').trigger('submit');
         expect(mocks.approve).toHaveBeenCalledOnce();
@@ -87,7 +92,7 @@ describe('テレビ連携画面', () => {
         await flushPromises();
         await wrapper.get('form').trigger('submit');
         await flushPromises();
-        expect(wrapper.get('[role="alert"]').text()).toContain('テレビで連携画面を開き直してください');
+        expect(wrapper.text()).toContain('テレビで連携画面を開き直してください');
         expect(wrapper.get('input').element.value).toBe('ABCD EFGH');
         expect(wrapper.get('.pair-submit').attributes('disabled')).toBeUndefined();
         wrapper.unmount();

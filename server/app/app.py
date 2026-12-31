@@ -30,6 +30,7 @@ from app.routers import (
     CapturesRouter,
     ChannelsRouter,
     DataBroadcastingRouter,
+    HonoLinkRouter,
     LiveStreamsRouter,
     MaintenanceRouter,
     NiconicoRouter,
@@ -47,6 +48,7 @@ from app.routers import (
     VideoStreamsRouter,
 )
 from app.streams.LiveStream import LiveStream
+from app.utils import HonoLink
 from app.utils.BangumiClient import BangumiClient
 from app.utils.BangumiTokenManager import BangumiTokenManager
 from app.utils.edcb.EDCBTuner import EDCBTuner
@@ -99,6 +101,7 @@ app.include_router(BangumiRouter.router)
 app.include_router(TwitterRouter.router)
 app.include_router(BlueskyRouter.router)
 app.include_router(UsersRouter.router)
+app.include_router(HonoLinkRouter.router)
 app.include_router(SettingsRouter.router)
 app.include_router(MaintenanceRouter.router)
 app.include_router(VersionRouter.router)
@@ -257,6 +260,7 @@ async def Startup():
 
     # Linux の DRI render node を起動時に一度だけ検証し、CM 解析で共有する。
     await InitializeVAAPIHardwareDevices()
+    await HonoLink.RestoreBindings(app)
 
     # チャンネル情報を更新
     await Channel.update()
@@ -362,6 +366,7 @@ async def Shutdown():
     if cleanup is True:
         return
     cleanup = True
+    await HonoLink.StopAll()
 
     global discovery_transport
     if discovery_transport is not None:

@@ -115,14 +115,19 @@ const useUserStore = defineStore('user', {
          * ログアウト処理を行う
          * @param silent ログアウトしたことをメッセージで通知しない場合は true
          */
-        logout(silent: boolean = false): void {
+        async logout(silent: boolean = false): Promise<void> {
+
+            // 認証切れによるストアの初期化では、失効済みのトークンで再度 API を呼ばない。
+            const token = Utils.getAccessToken();
+            if (!silent && token !== null) {
+                if (!await Users.revokeSession('current') || token !== Utils.getAccessToken()) return;
+            }
 
             // 設定の同期を無効化
             const settings_store = useSettingsStore();
             settings_store.settings.sync_settings = false;
 
             // ブラウザからアクセストークンを削除
-            // これをもってログアウトしたことになる（それ以降の Axios のリクエストにはアクセストークンが含まれなくなる）
             Utils.deleteAccessToken();
 
             // 未ログイン状態に設定

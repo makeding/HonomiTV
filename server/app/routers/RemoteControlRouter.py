@@ -22,6 +22,12 @@ from fastapi import (
 from app import logging, schemas
 from app.constants import JST
 from app.routers.UsersRouter import GetCurrentUser
+from app.utils.LoginSessions import (
+    SESSION_SOCKETS,
+    ForgetSocket,
+    TokenHash,
+    VisitorHost,
+)
 
 
 router = APIRouter(tags=['Remote Control'], prefix='/api/remote')
@@ -115,14 +121,14 @@ def IsLocalVisitor(host: str) -> bool:
     return False
 
 
-def VisitorHost(headers: Any, client: Any) -> str:
-    forwarded = headers.get('x-forwarded-for')
-    return forwarded.split(',')[-1].strip() if forwarded else client.host
+def HasLanAccess(connection: Request | WebSocket) -> bool:
+    # トンネル出口のループバックアドレスを宅内の操作端末として扱わない。
+    return 'x-honomitv-remote' not in connection.headers and IsLocalVisitor(VisitorHost(connection))
 
 
 async def RemoteVisitor(request: Request) -> tuple[int | None, bool]:
     token = GetBearerToken(request.headers.get('Authorization'))
-    local = IsLocalVisitor(VisitorHost(request.headers, request.client))
+    local = HasLanAccess(request)
     if token is not None:
         return (await GetCurrentUser(token)).id, local
     if local:
@@ -348,6 +354,7 @@ async def RemoteControlReceiverAPI(
         return
 
     await websocket.accept()
+    SESSION_SOCKETS[TokenHash(token)].add(websocket)
     connection = RemoteDeviceConnection(
         device_id=device_id,
         device_name=device_name,
@@ -407,6 +414,7 @@ async def RemoteControlReceiverAPI(
     except WebSocketDisconnect:
         pass
     finally:
+        ForgetSocket(token, websocket)
         # 新しい再接続で置き換え済みの場合は、新しい接続を古い finally で消さない。
         async with REMOTE_DEVICE_CONNECTIONS_LOCK:
             if REMOTE_DEVICE_CONNECTIONS.get(connection_key) is connection:
@@ -439,7 +447,7 @@ async def RemoteDeviceSubscriberAPI(websocket: WebSocket):
 
     token: object = authentication_message.get('token') if authentication_message.get('type') == 'Authenticate' else None
     user_id: int | None = None
-    local = IsLocalVisitor(VisitorHost(websocket.headers, websocket.client))
+    local = HasLanAccess(websocket)
     if isinstance(token, str):
         try:
             current_user = await GetCurrentUser(token)
@@ -447,6 +455,7 @@ async def RemoteDeviceSubscriberAPI(websocket: WebSocket):
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason='Invalid authorization')
             return
         user_id = current_user.id
+        SESSION_SOCKETS[TokenHash(token)].add(websocket)
     elif not local:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason='Authentication required')
         return
@@ -514,6 +523,8 @@ async def RemoteDeviceSubscriberAPI(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        if isinstance(token, str):
+            ForgetSocket(token, websocket)
         async with REMOTE_DEVICE_CONNECTIONS_LOCK:
             subscribers = REMOTE_DEVICE_SUBSCRIBERS.get((user_id, local))
             if subscribers is not None:

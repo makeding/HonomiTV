@@ -5,7 +5,7 @@ import pathlib
 import secrets
 import uuid
 from datetime import datetime, timedelta
-from typing import Annotated, BinaryIO
+from typing import Annotated, BinaryIO, Literal
 
 import anyio
 from fastapi import (
@@ -15,6 +15,7 @@ from fastapi import (
     File,
     HTTPException,
     Path,
+    Request,
     Response,
     UploadFile,
     status,
@@ -24,6 +25,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from PIL import Image
 from tortoise.exceptions import IntegrityError
+from tortoise.transactions import in_transaction
 
 from app import logging, schemas
 from app.constants import (
@@ -38,8 +40,11 @@ from app.constants import (
 from app.models.AccountLink import AccountLink
 from app.models.BlueskyAccount import BlueskyAccount
 from app.models.DeviceAuth import DeviceAuth
+from app.models.LoginSession import LoginSession
 from app.models.TwitterAccount import TwitterAccount
 from app.models.User import User
+from app.utils import HonoLink
+from app.utils.LoginSessions import DisconnectSession, TokenHash, VisitorHost
 
 
 # ルーター
@@ -64,7 +69,7 @@ def TruncatePassword(password: str) -> bytes:
     return password.encode('utf-8')[:PASSWORD_MAX_BYTES]
 
 
-def GenerateAccessToken(user_id: int) -> str:
+def GenerateAccessToken(user_id: int, *, issued_at: datetime | None = None) -> str:
     """
     ユーザー ID を受け取り、そのユーザー ID を含む JWT アクセストークンを生成する
 
@@ -75,6 +80,7 @@ def GenerateAccessToken(user_id: int) -> str:
         str: JWT アクセストークン (有効期限は 180 日間)
     """
 
+    issued_at = issued_at or datetime.now(JST)
     # JWT エンコードするペイロード
     jwt_payload = {
         # トークンの発行者
@@ -84,9 +90,9 @@ def GenerateAccessToken(user_id: int) -> str:
         # ユーザーの識別子 (ユーザー ID を文字列化したもの)
         'sub': f'{user_id}',
         # JWT の発行時間
-        'iat': datetime.now(JST),
+        'iat': issued_at,
         # JWT の有効期限 (JWT の発行から 180 日間)
-        'exp': datetime.now(JST) + timedelta(days=180),
+        'exp': issued_at + timedelta(days=180),
         # JWT ごとの一意な ID (UUID v4)
         'jti': str(uuid.uuid4()),
     }
@@ -97,6 +103,32 @@ def GenerateAccessToken(user_id: int) -> str:
         key = JWT_SECRET_KEY,
         algorithm = 'HS256',
     )
+
+
+async def IssueLogin(
+    user_id: int,
+    device_name: str,
+    login_method: Literal['Password', 'Pairing'],
+    ip_address: str | None,
+    honolink_capable: bool = False,
+) -> schemas.UserAccessToken:
+    """発行時にログインを記録し、まだ API を使用していない端末も一覧に含める。"""
+
+    now = datetime.now(JST).replace(microsecond=0)
+    token = GenerateAccessToken(user_id, issued_at=now)
+    await LoginSession.filter(expires_at__lte=now).delete()
+    await LoginSession.create(
+        user_id=user_id,
+        token_hash=TokenHash(token),
+        device_name=device_name,
+        login_method=login_method,
+        honolink_capable=honolink_capable,
+        ip_address=ip_address,
+        created_at=now,
+        last_seen_at=now,
+        expires_at=now + timedelta(days=180),
+    )
+    return schemas.UserAccessToken(access_token=token, token_type='bearer')
 
 
 def HashDeviceCode(device_code: str) -> str:
@@ -134,7 +166,7 @@ async def GetCurrentUser(token: Annotated[str, Depends(OAuth2PasswordBearer(toke
             )
 
         # Subject が JWT ペイロードに含まれていない (JWT トークンが不正)
-        if jwt_payload.get('sub') is None:
+        if any(jwt_payload.get(key) is None for key in ('sub', 'iat', 'exp')):
             logging.warning('[GetCurrentUser] Access token data is invalid.')
             raise HTTPException(
                 status_code = status.HTTP_401_UNAUTHORIZED,
@@ -167,6 +199,26 @@ async def GetCurrentUser(token: Annotated[str, Depends(OAuth2PasswordBearer(toke
             detail = 'User associated with access token does not exist',
             headers = {'WWW-Authenticate': 'Bearer'},
         )
+
+    # 更新前に発行済みの JWT は、署名とユーザーを確認した最初のアクセス時に登録する。
+    # 失効行を期限まで保持し、再送されたトークンが再登録されるのを防ぐ。
+    now = datetime.now(JST)
+    session, _ = await LoginSession.get_or_create(
+        token_hash=TokenHash(token),
+        user_id=user_id,
+        defaults={
+            'device_name': '以前のログイン',
+            'login_method': 'Legacy',
+            'created_at': datetime.fromtimestamp(jwt_payload['iat'], JST),
+            'last_seen_at': now,
+            'expires_at': datetime.fromtimestamp(jwt_payload['exp'], JST),
+        },
+    )
+    if session.revoked or session.expires_at <= now:
+        raise HTTPException(status_code=401, detail='Access token is invalid', headers={'WWW-Authenticate': 'Bearer'})
+    # ストリームの分割取得ごとに SQLite へ書き込まない。
+    if session.last_seen_at < now - timedelta(minutes=5):
+        await LoginSession.filter(id=session.id, last_seen_at=session.last_seen_at).update(last_seen_at=now)
 
     return current_user
 
@@ -329,6 +381,7 @@ async def UserCreateAPI(
     response_model = schemas.UserAccessToken,
 )
 async def UserAccessTokenAPI(
+    request: Request,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
 ):
     """
@@ -361,15 +414,19 @@ async def UserAccessTokenAPI(
             headers = {'WWW-Authenticate': 'Bearer'},
         )
 
-    # JWT アクセストークンを生成して返す
-    return schemas.UserAccessToken(
-        access_token = GenerateAccessToken(current_user.id),
-        token_type = 'bearer',
-    )
+    # ブラウザの種類と OS だけを表示し、長い User-Agent 全体は保存しない。
+    agent = request.headers.get('user-agent', '')
+    browser = next((name for key, name in (
+        ('Edg/', 'Edge'), ('Firefox/', 'Firefox'), ('FxiOS/', 'Firefox'),
+        ('Chrome/', 'Chrome'), ('CriOS/', 'Chrome'), ('Safari/', 'Safari'),
+    ) if key in agent), 'HonomiTV')
+    platform = next((name for name in ('Android', 'iPhone', 'iPad', 'Windows', 'Macintosh', 'Linux') if name in agent), '')
+    device_name = f'{browser} ({platform})' if platform else browser
+    return await IssueLogin(current_user.id, device_name, 'Password', VisitorHost(request))
 
 
 @router.post('/device-auth', response_model=schemas.DeviceAuthRequest, status_code=status.HTTP_201_CREATED)
-async def DeviceAuthCreateAPI(request: schemas.DeviceAuthCreateRequest):
+async def DeviceAuthCreateAPI(request: schemas.DeviceAuthCreateRequest, connection: Request):
     """
     Komorebi 向けの一時的な端末ペアリング要求を作成する。
 
@@ -391,6 +448,7 @@ async def DeviceAuthCreateAPI(request: schemas.DeviceAuthCreateRequest):
                 device_code_hash=HashDeviceCode(device_code),
                 user_code=user_code,
                 device_name=request.device_name,
+                ip_address=VisitorHost(connection),
                 expires_at=now + timedelta(minutes=10),
             )
             break
@@ -402,6 +460,27 @@ async def DeviceAuthCreateAPI(request: schemas.DeviceAuthCreateRequest):
         verification_url=f'/pair/?code={user_code}',
         expires_in=600,
         interval=3,
+    )
+
+
+@router.post('/device-auth/preview')
+async def DeviceAuthPreviewAPI(
+    request: schemas.DeviceAuthApprovalRequest,
+    connection: Request,
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+) -> schemas.DeviceAuthPreview:
+    """承認前に端末と接続元を確認する。異なる IP からでも承認できる。"""
+
+    pairing = await DeviceAuth.filter(
+        user_code=request.user_code.upper(), user_id=None, expires_at__gt=datetime.now(JST),
+    ).get_or_none()
+    if pairing is None:
+        raise HTTPException(status_code=404, detail='Device authorization request was not found')
+    return schemas.DeviceAuthPreview(
+        device_name=pairing.device_name,
+        ip_address=pairing.ip_address,
+        different_ip=bool(pairing.ip_address and pairing.ip_address != VisitorHost(connection)),
+        expires_at=pairing.expires_at,
     )
 
 
@@ -448,9 +527,63 @@ async def DeviceAuthTokenAPI(request: schemas.DeviceAuthTokenRequest):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Device authorization request was not found')
     if pairing.user_id is None:
         return Response(status_code=status.HTTP_202_ACCEPTED)
-    token = GenerateAccessToken(pairing.user_id)
-    await pairing.delete()
-    return schemas.UserAccessToken(access_token=token, token_type='bearer')
+    # 同時にポーリングされた場合も、承認済みの要求 1 件から発行するログインは 1 件だけ。
+    async with in_transaction():
+        if not await DeviceAuth.filter(id=pairing.id, expires_at__gt=datetime.now(JST)).delete():
+            raise HTTPException(status_code=404, detail='Device authorization request was not found')
+        return await IssueLogin(
+            pairing.user_id, pairing.device_name, 'Pairing', pairing.ip_address,
+            honolink_capable='honolink' in request.capabilities,
+        )
+
+
+@router.get('/me/sessions')
+async def LoginSessionsAPI(
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+    token: Annotated[str, Depends(OAuth2PasswordBearer(tokenUrl='users/token'))],
+) -> list[schemas.LoginSession]:
+    """自分の有効なログインを、この端末、最近使用した端末の順に返す。"""
+
+    current_hash = TokenHash(token)
+    sessions = await LoginSession.filter(
+        user_id=current_user.id, revoked=False, expires_at__gt=datetime.now(JST),
+    ).order_by('-last_seen_at', '-id')
+    return [
+        schemas.LoginSession(
+            id=session.id,
+            device_name=session.device_name,
+            login_method=session.login_method,
+            ip_address=session.ip_address,
+            is_current=session.token_hash == current_hash,
+            capabilities=['honolink'] if session.honolink_capable else [],
+            honolink_enabled=session.honolink_binding is not None,
+            created_at=session.created_at,
+            last_seen_at=session.last_seen_at,
+            expires_at=session.expires_at,
+        )
+        for session in sorted(sessions, key=lambda item: item.token_hash != current_hash)
+    ]
+
+
+@router.delete('/me/sessions/{session_id}', status_code=status.HTTP_204_NO_CONTENT)
+async def LoginSessionDeleteAPI(
+    session_id: int | Literal['current'],
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+    token: Annotated[str, Depends(OAuth2PasswordBearer(tokenUrl='users/token'))],
+) -> None:
+    """指定したログインを失効させ、そのログインで接続した端末を切断する。"""
+
+    sessions = LoginSession.filter(user_id=current_user.id, revoked=False, expires_at__gt=datetime.now(JST))
+    if session_id == 'current':
+        sessions = sessions.filter(token_hash=TokenHash(token))
+    else:
+        sessions = sessions.filter(id=session_id)
+    session = await sessions.get_or_none()
+    if session is None:
+        raise HTTPException(status_code=404, detail='Login session was not found')
+    await sessions.update(revoked=True, honolink_binding=None)
+    await DisconnectSession(session.token_hash)
+    await HonoLink.StopLogin(session)
 
 
 @router.get(
@@ -733,6 +866,8 @@ async def UserDeleteAPI(
 
     # 現在ログイン中のユーザーアカウント（自分自身）を削除
     # アカウントを削除すると、それ以降は（当然ながら）ログインを要求する API へアクセスできなくなる
+    for login in await LoginSession.filter(user_id=current_user.id):
+        await HonoLink.StopLogin(login)
     await current_user.delete()
 
     # ユーザーを削除した結果、管理者アカウントがいなくなってしまった場合
@@ -850,6 +985,8 @@ async def SpecifiedUserDeleteAPI(
         await icon_save_path.unlink()
 
     # 指定されたユーザーを削除
+    for login in await LoginSession.filter(user_id=user.id):
+        await HonoLink.StopLogin(login)
     await user.delete()
 
     # ユーザーを削除した結果、管理者アカウントがいなくなってしまった場合
