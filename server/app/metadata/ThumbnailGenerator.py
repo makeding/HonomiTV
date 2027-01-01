@@ -122,8 +122,8 @@ class ThumbnailGenerator:
     FRAME_EXTRACTION_MAX_DEMUX_PACKETS: ClassVar[int] = 20000  # 1候補位置でフレーム探索する最大パケット数
     FRAME_EXTRACTION_MAX_CONSECUTIVE_FAILURES: ClassVar[int] = 10  # 連続失敗時に残り候補を黒画像で埋める閾値
 
-    # サムネイル情報のバージョン
-    THUMBNAIL_INFO_VERSION: ClassVar[int] = 1
+    CHAPTER_SECONDS: ClassVar[int] = 30 * 60
+    FINAL_CHAPTER_MAX_SECONDS: ClassVar[int] = 35 * 60
 
     # サムネイルタイル移行時のバックアップ設定 (デバッグ用)
     MIGRATION_BACKUP_ENABLED: ClassVar[bool] = False
@@ -227,6 +227,7 @@ class ThumbnailGenerator:
         face_detection_mode: Literal['Human', 'Anime'] | None = None,
         has_video_stream_changes: bool = False,
         service_id: int | None = None,
+        thumbnail_mode: Literal['Chaptered', 'Legacy'] = 'Chaptered',
     ) -> None:
         """
         プレイヤーのシークバー用タイル画像と、候補区間内で最も良い1枚の代表サムネイルを生成するクラスを初期化する
@@ -251,8 +252,15 @@ class ThumbnailGenerator:
         self.has_video_stream_changes = has_video_stream_changes
         self.service_id = service_id
 
-        # 動画の長さに応じて適切なタイル化間隔を計算
+        # 全編のサンプリング時刻を維持し、各境界以降の最初のフレームから次の画像に切り替える。
         self.base_tile_interval_sec = self.__calculateBaseTileInterval(duration_sec)
+        self.thumbnail_mode = thumbnail_mode
+        self.chapter_starts = [0]
+        if thumbnail_mode == 'Chaptered':
+            start = 0
+            while duration_sec - start > self.FINAL_CHAPTER_MAX_SECONDS:
+                start += self.CHAPTER_SECONDS
+                self.chapter_starts.append(math.ceil(start * 10 / round(self.base_tile_interval_sec * 10)))
 
         # タイル情報を計算して初期化
         ## コンストラクタで計算することで、以降のメソッドで None チェックが不要になる
@@ -266,8 +274,38 @@ class ThumbnailGenerator:
         ) = self.__calculateTileLayout()
 
         # ファイルハッシュをベースにしたファイル名を生成
-        self.seekbar_thumbnails_tile_path = anyio.Path(str(THUMBNAILS_DIR / f"{file_hash}_tile.webp"))
+        self.seekbar_thumbnails_tile_path = self.tilePath(file_hash, 0)
         self.representative_thumbnail_path = anyio.Path(str(THUMBNAILS_DIR / f"{file_hash}.webp"))
+
+
+    @staticmethod
+    def chapterCount(info: schemas.ThumbnailInfo | None) -> int:
+        """
+        Args:
+            info: 保存済みのサムネイル情報
+
+        Returns:
+            int: タイル画像の枚数。旧形式と情報未登録の録画は 1 枚。
+        """
+
+        if info is not None and info['version'] == 2:
+            return len(info['chapter_starts'])
+        return 1
+
+
+    @staticmethod
+    def tilePath(file_hash: str, chapter: int) -> anyio.Path:
+        """
+        Args:
+            file_hash: 録画ファイルのハッシュ
+            chapter: 0 から始まる章番号
+
+        Returns:
+            anyio.Path: 先頭の章は従来と同じファイル名、以降は章番号付きの WebP
+        """
+
+        suffix = f'_{chapter}' if chapter else ''
+        return anyio.Path(THUMBNAILS_DIR) / f'{file_hash}_tile{suffix}.webp'
 
 
     @classmethod
@@ -378,6 +416,7 @@ class ThumbnailGenerator:
             face_detection_mode = face_detection_mode,
             has_video_stream_changes = recorded_program.recorded_video.has_video_stream_changes,
             service_id = recorded_program.channel.service_id if recorded_program.channel is not None else None,
+            thumbnail_mode = Config().video.thumbnail_mode,
         )
 
 
@@ -406,6 +445,7 @@ class ThumbnailGenerator:
             face_detection_mode = None,  # マイグレーション処理では使用しないため None
             has_video_stream_changes = False,  # マイグレーション処理では使用しないため False
             service_id = None,  # マイグレーション処理では使用しないため None
+            thumbnail_mode = 'Legacy',
         )
 
 
@@ -463,7 +503,8 @@ class ThumbnailGenerator:
                 await ShutdownProcessPoolExecutor(executor, is_cancelled=False)
             # 視聴開始でワーカーが書き込み途中に終了した場合も、公開済みの画像を維持する。
             await self.representative_thumbnail_path.with_suffix('.pending.webp').unlink(missing_ok=True)
-            await self.seekbar_thumbnails_tile_path.with_suffix('.pending.webp').unlink(missing_ok=True)
+            for chapter in range(len(self.chapter_starts)):
+                await self.tilePath(self.file_hash, chapter).with_suffix('.pending.webp').unlink(missing_ok=True)
 
         if not success:
             # 代表サムネイルはタイルより先に保存しているので、タイルの生成に失敗した場合も revision を進めておく
@@ -541,6 +582,14 @@ class ThumbnailGenerator:
 
         # タイルの幅と高さを取得
         tile_width, tile_height = self.TILE_SCALE
+        if self.thumbnail_mode == 'Chaptered':
+            # 画像サイズは先頭の章を表す。後続の章は同じ列数で必要な行だけを確保する。
+            total_tiles = max(1, math.ceil(self.duration_sec / self.base_tile_interval_sec))
+            first_count = self.chapter_starts[1] if len(self.chapter_starts) > 1 else total_tiles
+            cols = min(16, first_count)
+            rows = math.ceil(first_count / cols)
+            return (self.base_tile_interval_sec, cols, rows, total_tiles, cols * tile_width, rows * tile_height)
+
         # WebP の最大サイズ制限から、1行あたりの最大列数と最大行数を算出
         max_cols = max(1, self.WEBP_MAX_SIZE // tile_width)
         max_rows = max(1, self.WEBP_MAX_SIZE // tile_height)
@@ -651,10 +700,9 @@ class ThumbnailGenerator:
         else:
             frames = self.__extractFrames(candidate_offsets)
 
-        # デコーダーを閉じてから WebP を圧縮し、両者の作業領域を同時に確保するのを避ける。
-        tile_image = self.__createTileImage()
+        # デコーダーと代表画像の評価は全編で共有し、タイルだけを章ごとに保存する。
         with closing(frames):
-            best_frame = self.__fillTileAndSelectRepresentative(frames, tile_image)
+            best_frame, tiles_saved = self.__fillTileAndSelectRepresentative(frames)
         if best_frame is None:
             logging.error(f'{self.file_path}: Failed to extract and score frames.')
             return False
@@ -668,13 +716,12 @@ class ThumbnailGenerator:
 
         logging.info(f'{self.file_path}: Representative thumbnail saved. ({time.time() - start_time_representative:.2f} sec)')
 
-        # 3. タイル画像を生成・保存
-        start_time_tile = time.time()
-        if not self.__saveTileImage(tile_image):
-            logging.error(f'{self.file_path}: Failed to generate and save tile image.')
+        # 全章が完成してから公開する。生成中断時は以前のタイルを維持する。
+        if not tiles_saved:
             return False
-
-        logging.info(f'{self.file_path}: Tile image generation completed. ({time.time() - start_time_tile:.2f} sec)')
+        for chapter in reversed(range(len(self.chapter_starts))):
+            path = pathlib.Path(self.tilePath(self.file_hash, chapter))
+            path.with_suffix('.pending.webp').replace(path)
         return True
 
 
@@ -1263,18 +1310,20 @@ class ThumbnailGenerator:
                     logging.warning(f'{self.file_path}: tsreadex process did not stop within timeout.')
 
 
-    def __createTileImage(self) -> TilePlanes:
+    def __createTileImage(self, chapter: int) -> TilePlanes:
         """
         WebP の入力形式でタイルを確保し、最終行の余白を含めて黒で初期化する。
 
         Args:
-            なし
+            chapter: 0 から始まる章番号
 
         Returns:
             TilePlanes: エンコーダーへ直接渡す YUV420P 画像
         """
 
-        height, width = self.tile_image_height, self.tile_image_width
+        end = self.chapter_starts[chapter + 1] if chapter + 1 < len(self.chapter_starts) else self.total_tiles
+        height = math.ceil((end - self.chapter_starts[chapter]) / self.tile_cols) * self.TILE_SCALE[1]
+        width = self.tile_image_width
         return (
             np.full((height, width), 16, dtype=np.uint8),
             np.full((height // 2, width // 2), 128, dtype=np.uint8),
@@ -1305,17 +1354,15 @@ class ThumbnailGenerator:
     def __fillTileAndSelectRepresentative(
         self,
         frames: Iterator[NDArray[np.uint8]],
-        tile_image: TilePlanes,
-    ) -> NDArray[np.uint8] | None:
+    ) -> tuple[NDArray[np.uint8] | None, bool]:
         """
         抽出順にタイルへ配置し、代表画像に選んだ 1 枚だけを元の解像度で保持する。
 
         Args:
             frames: デコーダーが順次返す BGR フレーム
-            tile_image: 最終行の余白を黒で初期化した出力先
 
         Returns:
-            NDArray[np.uint8] | None: 代表画像。抽出が途中で失敗した場合は None
+            tuple[NDArray[np.uint8] | None, bool]: 代表画像と全章の保存結果
         """
 
         def LoadFaceCascade(path: pathlib.Path) -> cv2.CascadeClassifier:
@@ -1351,8 +1398,13 @@ class ThumbnailGenerator:
         best_rank: tuple[bool, float] | None = None
         best_frame: NDArray[np.uint8] | None = None
         count = 0
+        chapter = 0
+        ends = [*self.chapter_starts[1:], self.total_tiles]
+        tile_image = self.__createTileImage(chapter)
+        tiles_saved = True
         for idx, frame in enumerate(frames):
-            row, col = divmod(idx, self.tile_cols)
+            local_index = idx - self.chapter_starts[chapter]
+            row, col = divmod(local_index, self.tile_cols)
             count += 1
 
             # 顔検出が有効なら顔ありを優先し、同点なら従来どおり先に取得した画像を採用する。
@@ -1365,13 +1417,20 @@ class ThumbnailGenerator:
             elif best_rank is None and idx == random_index:
                 best_frame = frame
 
-            self.__placeTileFrame(tile_image, idx, frame)
+            self.__placeTileFrame(tile_image, local_index, frame)
+            if count == ends[chapter]:
+                if not self.__saveTileImage(tile_image, chapter):
+                    tiles_saved = False
+                if count < self.total_tiles:
+                    del tile_image
+                    chapter += 1
+                    tile_image = self.__createTileImage(chapter)
 
         if count != self.total_tiles:
-            return None
+            return None, False
         if best_rank is None:
             logging.warning(f'{self.file_path}: No frames found in candidate intervals. Selected a random frame.')
-        return best_frame
+        return best_frame, tiles_saved
 
 
     def __saveRepresentativeThumbnail(self, img_bgr: NDArray[np.uint8]) -> bool:
@@ -1408,23 +1467,19 @@ class ThumbnailGenerator:
             return False
 
 
-    def __saveTileImage(self, tile_image: TilePlanes) -> bool:
+    def __saveTileImage(self, tile_image: TilePlanes, chapter: int) -> bool:
         """
         Args:
             tile_image: 配置済みのシークバー用 YUV420P 画像
+            chapter: 0 から始まる章番号
 
         Returns:
             bool: WebP の保存に成功した場合は True
         """
 
         try:
-            # タイル画像のエンコードが完了してから公開する。
-            temporary_path = pathlib.Path(str(self.seekbar_thumbnails_tile_path)).with_suffix('.pending.webp')
-            if not self.__encodeTileImageToWebP(tile_image, temporary_path, str(self.file_path)):
-                return False
-            temporary_path.replace(self.seekbar_thumbnails_tile_path)
-
-            return True
+            temporary_path = pathlib.Path(self.tilePath(self.file_hash, chapter)).with_suffix('.pending.webp')
+            return self.__encodeTileImageToWebP(tile_image, temporary_path, str(self.file_path))
 
         except OSError as ex:
             # ファイルの入出力失敗だけを扱い、タイル構築や OpenCV の不備は例外で伝える
@@ -1598,7 +1653,8 @@ class ThumbnailGenerator:
         config.low_memory = 1
         # VP8 の先頭パーティションは 512 KiB。大きな画像では 16×16 ブロックあたりの
         # ヘッダー予算が 8 bit を下回るため、セグメント番号と 4×4 予測モードの記録を省く。
-        blocks = math.ceil(self.tile_image_width / 16) * math.ceil(self.tile_image_height / 16)
+        height, width = tile_image[0].shape
+        blocks = math.ceil(width / 16) * math.ceil(height / 16)
         if blocks > 512 * 1024:
             config.segments = 1
             config.partition_limit = 100
@@ -1606,8 +1662,8 @@ class ThumbnailGenerator:
 
         # YUV の所有権は NumPy 側に残し、エンコードが完了するまで 3 面の参照を保持する。
         y, u, v = tile_image
-        picture.width = self.tile_image_width
-        picture.height = self.tile_image_height
+        picture.width = width
+        picture.height = height
         picture.y, picture.u, picture.v = y.ctypes.data, u.ctypes.data, v.ctypes.data
         picture.y_stride = y.strides[0]
         picture.uv_stride = u.strides[0]
@@ -1649,26 +1705,33 @@ class ThumbnailGenerator:
 
         # サムネイル情報を DB に保存する
         ## revision は下の UPDATE で今の値に1を足した値に置き換える (初回は 1 スタート)
-        thumbnail_info = schemas.ThumbnailInfo(
-            version = self.THUMBNAIL_INFO_VERSION,
-            representative = schemas.ThumbnailImageInfo(
-                format = 'WebP',
-                width = scoring_width,
-                height = scoring_height,
-                revision = 1,
-            ),
-            tile = schemas.ThumbnailTileInfo(
-                format = 'WebP',
-                image_width = self.tile_image_width,
-                image_height = self.tile_image_height,
-                tile_width = tile_width,
-                tile_height = tile_height,
-                total_tiles = self.total_tiles,
-                column_count = self.tile_cols,
-                row_count = self.tile_rows,
-                interval_sec = self.tile_interval_sec,
-            ),
+        representative = schemas.ThumbnailImageInfo(
+            format = 'WebP',
+            width = scoring_width,
+            height = scoring_height,
+            revision = 1,
         )
+        tile = schemas.ThumbnailTileInfo(
+            format = 'WebP',
+            image_width = self.tile_image_width,
+            image_height = self.tile_image_height,
+            tile_width = tile_width,
+            tile_height = tile_height,
+            total_tiles = self.total_tiles,
+            column_count = self.tile_cols,
+            row_count = self.tile_rows,
+            interval_sec = self.tile_interval_sec,
+        )
+        thumbnail_info: schemas.ThumbnailInfo
+        if self.thumbnail_mode == 'Chaptered':
+            thumbnail_info = schemas.ChapteredThumbnailInfo(
+                version = 2,
+                representative = representative,
+                tile = tile,
+                chapter_starts = self.chapter_starts,
+            )
+        else:
+            thumbnail_info = schemas.SingleThumbnailInfo(version=1, representative=representative, tile=tile)
         # 代表サムネイルを作り直したので、revision を今の値に1を足した値にして書き込む
         ## サムネイルの差し替え API と重なっても同じ番号を2回使わないよう、読み込んだ値でなく DB の上の今の値から進める
         ## 読み込んでから書き込むまでの間に RecordedScanTask がメタデータを保存し直していても巻き戻さないよう、サムネイル情報の列だけを書き込む
@@ -1682,6 +1745,12 @@ class ThumbnailGenerator:
             )
             WHERE file_hash = ?
         """, [json.dumps(thumbnail_info, ensure_ascii=False), self.file_hash])
+
+        # 旧方式への切り替えや録画の短縮で不要になった末尾の章だけを片付ける。
+        previous = db_recorded_video.thumbnail_info
+        if previous is not None and previous['version'] == 2:
+            for chapter in range(len(self.chapter_starts), len(previous['chapter_starts'])):
+                await self.tilePath(self.file_hash, chapter).unlink(missing_ok=True)
 
 
     async def migrateFromLegacyTile(self) -> bool:
@@ -1834,7 +1903,7 @@ class ThumbnailGenerator:
             total_tiles = max_tiles
 
         # 旧タイルからフレームを切り出し、新しいサイズへリサイズ
-        tile_image = self.__createTileImage()
+        tile_image = self.__createTileImage(0)
         for idx in range(total_tiles):
             # タイルの位置 (行・列) を計算
             row = idx // legacy_cols

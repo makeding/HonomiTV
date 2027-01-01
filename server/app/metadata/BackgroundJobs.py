@@ -144,6 +144,7 @@ async def StartAnalysis() -> None:
             'duration',
             'container_format',
             'cm_sections',
+            'thumbnail_info',
         )
 
         analysis_status.total_count = len(video_rows)
@@ -158,9 +159,13 @@ async def StartAnalysis() -> None:
                     continue
 
                 # どちらかのサムネイルが未生成の場合は再生成する。
-                thumbnail_tile_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{video_row["file_hash"]}_tile.webp'
                 thumbnail_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{video_row["file_hash"]}.webp'
-                if (not await thumbnail_tile_path.is_file()) or (not await thumbnail_path.is_file()):
+                missing_thumbnail = not await thumbnail_path.is_file()
+                for chapter in range(ThumbnailGenerator.chapterCount(video_row['thumbnail_info'])):
+                    if not await ThumbnailGenerator.tilePath(video_row['file_hash'], chapter).is_file():
+                        missing_thumbnail = True
+                        break
+                if missing_thumbnail:
                     db_recorded_program = await RecordedProgram.all() \
                         .select_related('recorded_video') \
                         .select_related('channel') \

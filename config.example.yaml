@@ -118,6 +118,11 @@ video:
     # MMT/TLV の CM 解析は非常に大きな CPU・GPU・ストレージ負荷が掛かるため、デフォルトでは無効です。
     enable_mmt_tlv_cm_analysis: false
 
+    # シークバー用サムネイルの生成方式（新規生成・再生成時に適用）
+    # Chaptered: 残りが 35 分を超える間は 30 分ずつ WebP 画像を分割します（デフォルト）。
+    # Legacy: 録画全体を 1 枚の WebP 画像にまとめます。
+    thumbnail_mode: Chaptered
+
     # CM 検出方式
     # JoinLogoScp: join_logo_scp (with chapter_exe / logoframe) による高精度な CM 検出
     # OpenCV:      FFmpeg + OpenCV で局ロゴと無音 (ノンモン) から自前検出する軽量方式 (外部ツール不要)

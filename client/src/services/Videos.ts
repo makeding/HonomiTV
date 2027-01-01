@@ -43,11 +43,10 @@ export interface IRecordedVideo {
 }
 
 /** サムネイル情報を表すインターフェース */
-export interface IThumbnailInfo {
-    version: number;
+export type IThumbnailInfo = {
     representative: IThumbnailImageInfo;
     tile: IThumbnailTileInfo;
-}
+} & ({ version: 1 } | { version: 2; chapter_starts: number[] });
 
 /** 代表サムネイル情報を表すインターフェース */
 export interface IThumbnailImageInfo {
@@ -468,6 +467,34 @@ class Videos {
         const revision = program.recorded_video.thumbnail_info?.representative.revision;
         const query = revision !== undefined ? `?revision=${revision}` : '';
         return `${Utils.api_base_url}/videos/${program.id}/thumbnail${query}`;
+    }
+
+    /** 旧形式の URL は維持し、分割形式は章と生成世代をキャッシュキーに含める。 */
+    static getTileURL(program: IRecordedProgram, chapter: number): string {
+        const url = `${Utils.api_base_url}/videos/${program.id}/thumbnail/tiled`;
+        const info = program.recorded_video.thumbnail_info;
+        if (info?.version !== 2) return url;
+        return `${url}?chapter=${chapter}&revision=${info.representative.revision}`;
+    }
+
+    /** 録画全体のフレーム番号を、章番号とその WebP 内の表示位置に変換する。 */
+    static getTilePosition(info: IThumbnailInfo, index: number) {
+        const tile = info.tile;
+        index = Math.max(0, Math.min(index, tile.total_tiles - 1));
+        let chapter = 0;
+        let rows = tile.row_count;
+        if (info.version === 2) {
+            const starts = info.chapter_starts;
+            while (chapter + 1 < starts.length && starts[chapter + 1] <= index) chapter++;
+            const end = starts[chapter + 1] ?? tile.total_tiles;
+            rows = Math.ceil((end - starts[chapter]) / tile.column_count);
+            index -= starts[chapter];
+        }
+        const column = index % tile.column_count;
+        const row = Math.floor(index / tile.column_count);
+        const x = tile.column_count > 1 ? column / (tile.column_count - 1) * 100 : 0;
+        const y = rows > 1 ? row / (rows - 1) * 100 : 0;
+        return {chapter, backgroundPosition: `${x}% ${y}%`, backgroundSize: `${tile.column_count * 100}% ${rows * 100}%`};
     }
 
 

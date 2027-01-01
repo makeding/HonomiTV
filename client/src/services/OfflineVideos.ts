@@ -293,15 +293,23 @@ export default class OfflineVideos {
                 const generationBaseURL = OfflineVideoStorage.getGenerationBaseURL(programSnapshot.id, generationID);
                 const assetRequests = [
                     {source: Videos.getThumbnailURL(programSnapshot), destination: `${generationBaseURL}/assets/thumbnail.webp`},
-                    {source: `${Utils.api_base_url}/videos/${programSnapshot.id}/thumbnail/tiled`, destination: `${generationBaseURL}/assets/thumbnail-tiled.webp`},
                 ];
+                const info = programSnapshot.recorded_video.thumbnail_info;
+                const chapters = info?.version === 2 ? info.chapter_starts.length : 1;
+                for (let chapter = 0; chapter < chapters; chapter++) {
+                    assetRequests.push({
+                        source: Videos.getTileURL(programSnapshot, chapter),
+                        destination: `${generationBaseURL}/assets/${this.getTileName(chapter)}`,
+                    });
+                }
                 if (programSnapshot.channel !== null) {
                     assetRequests.push({
                         source: `${Utils.api_base_url}/channels/${programSnapshot.channel.id}/logo`,
                         destination: `${generationBaseURL}/assets/channel-logo`,
                     });
                 }
-                await Promise.all(assetRequests.map(async assetRequest => {
+                // 長時間録画でも全章のダウンロードを同時に開始せず、順番に保存する。
+                for (const assetRequest of assetRequests) {
                     try {
                         const assetResponse = await fetch(assetRequest.source);
                         if (assetResponse.ok === true) {
@@ -311,7 +319,7 @@ export default class OfflineVideos {
                         // 付随データの取得失敗は動画保存を止めず、映像本体を優先する
                         console.warn('[OfflineVideos] Failed to cache an optional offline asset:', error);
                     }
-                }));
+                }
 
                 // 実況 API はレスポンスが遅くなりがちで、保存開始自体はコメントがなくても問題ないため、動画転送の登録を待たせない
                 void (async () => {
@@ -1044,13 +1052,18 @@ export default class OfflineVideos {
         return OfflineVideoStorage.getPlaylistURL(video);
     }
 
+    /** オフラインのキャッシュはクエリを無視するため、章ごとにファイル名を分ける。 */
+    static getTileName(chapter: number): 'thumbnail-tiled.webp' | `thumbnail-tiled-${number}.webp` {
+        return chapter === 0 ? 'thumbnail-tiled.webp' : `thumbnail-tiled-${chapter}.webp`;
+    }
+
     /**
      * 保存済み動画に付随する画像・JSON の URLを返す。
      * @param video 保存済み動画
      * @param assetName 付随データ名
      * @returns Service Worker が配信する付随データ URL
      */
-    static getAssetURL(video: IOfflineVideo, assetName: 'thumbnail.webp' | 'thumbnail-tiled.webp' | 'channel-logo' | 'jikkyo.json'): string {
+    static getAssetURL(video: IOfflineVideo, assetName: 'thumbnail.webp' | 'thumbnail-tiled.webp' | `thumbnail-tiled-${number}.webp` | 'channel-logo' | 'jikkyo.json'): string {
         return OfflineVideoStorage.getAssetURL(video, assetName);
     }
 

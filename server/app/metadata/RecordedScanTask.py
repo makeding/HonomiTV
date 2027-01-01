@@ -5,6 +5,7 @@ import asyncio
 import concurrent.futures
 import os
 import pathlib
+import re
 import weakref
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -809,12 +810,8 @@ class RecordedScanTask:
                             continue
 
                         # ファイル名からハッシュを抽出
-                        ## ファイル名は "{hash}.webp" または "{hash}_tile.webp" の形式
-                        file_name = thumbnail_path.stem
-                        if file_name.endswith('_tile'):
-                            file_hash = file_name[:-5]  # "_tile" を除去
-                        else:
-                            file_hash = file_name
+                        ## 代表画像と全章のタイルを同じ録画のハッシュで照合する。
+                        file_hash = re.sub(r'_tile(?:_\d+)?$', '', thumbnail_path.stem)
 
                         # DB に存在しないハッシュのファイルを削除
                         if file_hash not in db_recorded_video_hashes:
@@ -1511,8 +1508,6 @@ class RecordedScanTask:
                     if files_only and hash_changed:
                         old_thumbnail_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{old_file_hash}.webp'
                         new_thumbnail_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{new_file_hash}.webp'
-                        old_thumbnail_tile_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{old_file_hash}_tile.webp'
-                        new_thumbnail_tile_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{new_file_hash}_tile.webp'
                         old_thumbnail_jpeg_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{old_file_hash}.jpg'
                         new_thumbnail_jpeg_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{new_file_hash}.jpg'
                         old_thumbnail_tile_jpeg_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{old_file_hash}_tile.jpg'
@@ -1521,10 +1516,14 @@ class RecordedScanTask:
                         # 既存のサムネイルファイルをリネーム
                         thumbnail_pairs = [
                             (old_thumbnail_path, new_thumbnail_path),
-                            (old_thumbnail_tile_path, new_thumbnail_tile_path),
                             (old_thumbnail_jpeg_path, new_thumbnail_jpeg_path),
                             (old_thumbnail_tile_jpeg_path, new_thumbnail_tile_jpeg_path),
                         ]
+                        for chapter in range(ThumbnailGenerator.chapterCount(existing_db_recorded_video_after_analyze.thumbnail_info)):
+                            thumbnail_pairs.append((
+                                ThumbnailGenerator.tilePath(old_file_hash, chapter),
+                                ThumbnailGenerator.tilePath(new_file_hash, chapter),
+                            ))
                         for old_thumb, new_thumb in thumbnail_pairs:
                             try:
                                 if await old_thumb.is_file():

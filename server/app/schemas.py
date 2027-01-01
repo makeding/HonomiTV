@@ -341,10 +341,18 @@ def GetPlaybackCompletionThreshold(duration: float, cm_sections: list[CMSection]
     # CM 未解析・未検出の録画は従来どおりファイル全体の 90% を完了位置とする。
     return max(duration, 0.0) * 0.9
 
-class ThumbnailInfo(TypedDict):
-    version: int
+type ThumbnailInfo = SingleThumbnailInfo | ChapteredThumbnailInfo
+
+class SingleThumbnailInfo(TypedDict):
+    version: Literal[1]
     representative: ThumbnailImageInfo
     tile: ThumbnailTileInfo
+
+class ChapteredThumbnailInfo(TypedDict):
+    version: Literal[2]
+    representative: ThumbnailImageInfo
+    tile: ThumbnailTileInfo
+    chapter_starts: list[int]
 
 class ThumbnailImageInfo(TypedDict):
     format: Literal['WebP']

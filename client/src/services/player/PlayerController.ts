@@ -961,7 +961,7 @@ class PlayerController {
                         quality: qualities,
                         defaultQuality: default_quality,
                         thumbnails: tile_info !== null ? {
-                            url: `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/thumbnail/tiled`,
+                            url: Videos.getTileURL(player_store.recorded_program, 0),
                             interval: tile_info.interval_sec,
                             width: tile_info.tile_width,
                             height: tile_info.tile_height,
@@ -1450,6 +1450,30 @@ class PlayerController {
         // 無効化しておかないと、PlayerController.setControlDisplayTimer() の処理と競合してしまう
         // 上書き元のコードは https://github.com/tsukumijima/DPlayer/blob/v1.30.2/src/ts/controller.ts#L397-L405 にある
         this.player.controller.setAutoHide = (time: number) => {};
+
+        // DPlayer にプレビューの位置決めを任せ、録画全体の時刻から章と章内のセルを選ぶ。
+        const thumbnails = this.player.controller.thumbnails;
+        const program = player_store.recorded_program;
+        const info = this.playback_mode === 'Video' ? program.recorded_video.thumbnail_info : null;
+        if (thumbnails !== null && info?.version === 2) {
+            const offline = player_store.is_offline_playback ? player_store.offline_video : null;
+            const move = thumbnails.move.bind(thumbnails);
+            let currentChapter = 0;
+            thumbnails.move = (position: number) => {
+                move(position);
+                const time = position / thumbnails.barWidth * program.recorded_video.duration;
+                const index = Math.floor(time / info.tile.interval_sec);
+                const {chapter, backgroundPosition, backgroundSize} = Videos.getTilePosition(info, index);
+                if (chapter !== currentChapter) {
+                    const url = offline === null ? Videos.getTileURL(program, chapter) :
+                        OfflineVideos.getAssetURL(offline, OfflineVideos.getTileName(chapter));
+                    thumbnails.player.template.barWrap.style.setProperty('--thumbnail-url', `url(${url})`);
+                    currentChapter = chapter;
+                }
+                thumbnails.container.style.backgroundSize = backgroundSize;
+                thumbnails.container.style.backgroundPosition = backgroundPosition;
+            };
+        }
 
         // ビデオ視聴時はシークバー上に CM 区間を視覚的に表示する
         if (this.playback_mode === 'Video') {

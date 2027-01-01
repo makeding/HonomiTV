@@ -352,7 +352,7 @@ export default class OfflineVideoStorage {
     }
 
     /** 保存済み動画に付随する画像・JSON の URL を返す */
-    static getAssetURL(video: IOfflineVideo, assetName: 'thumbnail.webp' | 'thumbnail-tiled.webp' | 'channel-logo' | 'jikkyo.json'): string {
+    static getAssetURL(video: IOfflineVideo, assetName: 'thumbnail.webp' | 'thumbnail-tiled.webp' | `thumbnail-tiled-${number}.webp` | 'channel-logo' | 'jikkyo.json'): string {
         return `${this.getGenerationBaseURL(video.video_id, video.generation_id)}/assets/${assetName}`;
     }
 

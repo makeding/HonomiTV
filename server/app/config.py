@@ -410,6 +410,7 @@ class _ServerSettingsVideo(BaseModel):
     recorded_folders: list[DirectoryPath] = []
     exclude_scan_paths: list[str] = []
     enable_mmt_tlv_cm_analysis: bool = False
+    thumbnail_mode: Literal['Chaptered', 'Legacy'] = 'Chaptered'
     # CM 検出方式 (JoinLogoScp / OpenCV / Fallback)
     ## Fallback は join_logo_scp が解析に失敗した場合のみ、外部ツール不要の OpenCV 方式で再解析する
     cm_detect_mode: CM_DETECT_MODES = 'Fallback'

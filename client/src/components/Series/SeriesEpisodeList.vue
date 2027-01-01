@@ -413,17 +413,15 @@ const onEpisodeThumbnailMouseLeave = (programID: number) => {
 };
 
 const getThumbnailStyle = (program: IRecordedProgram, tileIndex: number | null) => {
-    const tileInfo = program.recorded_video.thumbnail_info?.tile;
-    if (!tileInfo || tileIndex === null) {
+    const info = program.recorded_video.thumbnail_info;
+    if (!info || tileIndex === null) {
         return {backgroundImage: `url(${Utils.api_base_url}/videos/${program.id}/thumbnail)`};
     }
-    const column = tileIndex % tileInfo.column_count;
-    const row = Math.floor(tileIndex / tileInfo.column_count);
+    const {chapter, backgroundPosition, backgroundSize} = Videos.getTilePosition(info, tileIndex);
     return {
-        backgroundImage: `url(${Utils.api_base_url}/videos/${program.id}/thumbnail/tiled)`,
-        backgroundPosition: `${tileInfo.column_count > 1 ? column / (tileInfo.column_count - 1) * 100 : 0}% ${
-            tileInfo.row_count > 1 ? row / (tileInfo.row_count - 1) * 100 : 0}%`,
-        backgroundSize: `${tileInfo.column_count * 100}% ${tileInfo.row_count * 100}%`,
+        backgroundImage: `url(${Videos.getTileURL(program, chapter)})`,
+        backgroundPosition,
+        backgroundSize,
     };
 };
 
