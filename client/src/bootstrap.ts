@@ -2,19 +2,14 @@
 async function bootstrap() {
     const config = await (await fetch('/honolink.json')).json();
     if (config.standalone === true) {
-        // 最初の API 要求から Service Worker が管理するページで起動する。
-        if (!navigator.serviceWorker.controller) {
-            await navigator.serviceWorker.register('/sw.js');
-            await navigator.serviceWorker.ready;
-            location.reload();
-            return;
-        }
         const {default: Utils} = await import('@/utils');
-        if (!Utils.getAccessToken()) {
+        // 初回のキャッシュ作成中も、API を使わない連携画面はすぐに表示する。
+        const signedIn = !!Utils.getAccessToken();
+        if (!signedIn || !navigator.serviceWorker?.controller) {
             const {createApp} = await import('vue');
             const {default: vuetify} = await import('@/plugins/vuetify');
             const {default: pairing} = await import('@/views/HonoLinkPairing.vue');
-            createApp(pairing).use(vuetify).mount('#app');
+            createApp(pairing, {signedIn}).use(vuetify).mount('#app');
             return;
         }
     }

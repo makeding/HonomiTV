@@ -3,7 +3,15 @@
         <v-main class="d-flex align-center justify-center pa-4">
             <v-card class="pa-6" max-width="460" width="100%" rounded="lg">
                 <h1 class="text-h6 font-weight-bold mb-3">HonoLink で接続</h1>
-                <template v-if="failed">
+                <template v-if="installFailed">
+                    <p>アプリを準備できませんでした。通信環境とブラウザのサイト設定を確認してください。</p>
+                    <v-btn class="mt-5" color="secondary" block @click="cancel">再読み込み</v-btn>
+                </template>
+                <template v-else-if="connected">
+                    <p>視聴に必要なファイルを準備しています...</p>
+                    <v-progress-linear class="mt-5" color="primary" indeterminate />
+                </template>
+                <template v-else-if="failed">
                     <p>接続できませんでした。自宅のサーバーと通信環境を確認してください。</p>
                     <v-btn class="mt-5" color="secondary" block @click="start">再試行</v-btn>
                 </template>
@@ -28,16 +36,42 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onMounted, ref, watchEffect } from 'vue';
 
 import { pairHonoLink } from '@/services/HonoLink';
 
+const props = defineProps<{signedIn: boolean}>();
+const connected = ref(props.signedIn);
+const ready = ref(!!navigator.serviceWorker?.controller);
+const installFailed = ref(false);
 const pin = ref('');
 const host = ref('');
 const verification = ref('');
 const waiting = ref(false);
 const failed = ref(false);
 let approve: () => void;
+
+// 連携と並行してプリキャッシュを進め、両方が完了してから視聴画面に移る。
+onMounted(async () => {
+    if (ready.value) return;
+    try {
+        const registration = await navigator.serviceWorker.register('/sw.js');
+        const worker = registration.installing ?? registration.waiting ?? registration.active;
+        if (!worker) throw new Error('Service worker installation failed');
+        const update = () => {
+            ready.value = worker.state === 'activated';
+            installFailed.value = worker.state === 'redundant';
+        };
+        worker.addEventListener('statechange', update);
+        update();
+    } catch {
+        installFailed.value = true;
+    }
+});
+
+watchEffect(() => {
+    if (connected.value && ready.value) location.replace('/');
+});
 
 function cancel() {
     location.reload();
@@ -63,7 +97,7 @@ async function start() {
                 return new Promise<void>(resolve => { approve = resolve; });
             },
         });
-        location.replace('/');
+        connected.value = true;
     } catch {
         failed.value = true;
         waiting.value = false;
