@@ -1,7 +1,6 @@
 // 同じ配布物を通常のサーバーと静的な HonoLink 専用サイトで共用する。
 async function bootstrap() {
-    const config = await (await fetch('/honolink.json')).json();
-    if (config.standalone === true) {
+    if (import.meta.env.MODE === 'honolink' || (await (await fetch('/honolink.json')).json()).standalone === true) {
         const {default: Utils} = await import('@/utils');
         // 初回のキャッシュ作成中も、API を使わない連携画面はすぐに表示する。
         const signedIn = !!Utils.getAccessToken();

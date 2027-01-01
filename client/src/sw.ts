@@ -9,9 +9,18 @@ import OfflineVideoStorage from '@/services/OfflineVideoStorage';
 
 declare let self: ServiceWorkerGlobalScope;
 
+// 専用サイトでは旧版の通常起動画面からも連携画面へ移行する。
+if (import.meta.env.MODE === 'honolink') {
+    self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
+}
+
 // 初回インストール時も、ログイン後のページを再読み込みせず直結に切り替えられるようにする。
 self.addEventListener('activate', event => {
-    event.waitUntil(self.clients.claim());
+    event.waitUntil((async () => {
+        const previous = import.meta.env.MODE === 'honolink' ? await self.clients.matchAll({type: 'window'}) : [];
+        await self.clients.claim();
+        for (const client of previous) void client.navigate(client.url);
+    })());
 });
 
 // generateSW が生成していた更新メッセージを維持し、5秒後の更新処理で待機中の Service Worker を有効化する
@@ -28,7 +37,7 @@ cleanupOutdatedCaches();
 // 宅内の API を優先する。読み取り時に到達できなかったページだけ直結に切り替える。
 // 更新要求を二重に実行しないよう、送信済みの POST 等は再送しない。
 const remoteClients = new Set<string>();
-let standalone: Promise<boolean> | undefined;
+let standalone: Promise<boolean> | undefined = import.meta.env.MODE === 'honolink' ? Promise.resolve(true) : undefined;
 self.addEventListener('fetch', event => {
     const request = event.request;
     const url = new URL(request.url);
