@@ -2,6 +2,12 @@
 
 ## HonoLink (explicit remote access)
 
+Browser tabs share the direct connection for the current login through the
+service worker. Automatic resume retries offline discovery once after 2 s,
+signaling transport failures after 1 and 3 s, and ICE with fresh peers after
+350 ms and 1 s. Each signaling origin has an 8 s opening deadline. Initial
+pairing, login rejection and application HTTP responses are never replayed.
+
 For a dedicated static archive, run `yarn vite build --mode honolink` in
 `client/`. Both the page and service worker then enforce standalone mode
 without consulting runtime configuration. For a shared build, serve `/honolink.json` as

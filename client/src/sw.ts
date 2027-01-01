@@ -37,7 +37,35 @@ cleanupOutdatedCaches();
 // 宅内の API を優先する。読み取り時に到達できなかったページだけ直結に切り替える。
 // 更新要求を二重に実行しないよう、送信済みの POST 等は再送しない。
 const remoteClients = new Set<string>();
+// 同一オリジンのログインは各タブで共有する。SW 再起動時は接続を保持中のタブを再取得する。
+let owner: Promise<Client | undefined> | undefined;
+async function connectionOwner(clientId: string): Promise<Client | undefined> {
+    const current = owner;
+    if (current) {
+        const client = await current;
+        if (client && await self.clients.get(client.id)) return client;
+        if (owner === current) owner = undefined;
+    }
+    owner ??= (async () => {
+        const locks = await self.navigator.locks.query();
+        const held = locks.held?.find(lock => lock.name === 'honolink-peer');
+        if (held?.clientId) {
+            const client = await self.clients.get(held.clientId);
+            if (client) return client;
+        }
+        return self.clients.get(clientId);
+    })();
+    return owner;
+}
 let standalone: Promise<boolean> | undefined = import.meta.env.MODE === 'honolink' ? Promise.resolve(true) : undefined;
+self.addEventListener('message', event => {
+    if (event.data?.type !== 'honolink-ready' || !event.source || !('id' in event.source)) return;
+    const id = event.source.id;
+    event.waitUntil(connectionOwner(id).then(client => {
+        if (!client) return event.ports[0].postMessage('closed');
+        client.postMessage(event.data, [event.ports[0]]);
+    }));
+});
 self.addEventListener('fetch', event => {
     const request = event.request;
     const url = new URL(request.url);
@@ -51,8 +79,11 @@ self.addEventListener('fetch', event => {
                 if (request.method !== 'GET') throw error;
             }
         }
-        const client = await self.clients.get(event.clientId);
+        const client = await connectionOwner(event.clientId);
         if (!client) return Response.error();
+        if (client.id !== event.clientId) {
+            (await self.clients.get(event.clientId))?.postMessage({type: 'honolink-shared'});
+        }
         const {port1, port2} = new MessageChannel();
         // ログインは control チャネルで確認済み。HTTP の資格情報は転送対象から外す。
         const headers = Object.fromEntries([...request.headers].filter(([name]) =>

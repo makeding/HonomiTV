@@ -7,8 +7,12 @@
                     <p>アプリを準備できませんでした。通信環境とブラウザのサイト設定を確認してください。</p>
                     <v-btn class="mt-5" color="secondary" block @click="cancel">再読み込み</v-btn>
                 </template>
+                <template v-else-if="connected && failed">
+                    <p>自宅のサーバーに接続できませんでした。通信環境を確認して再接続してください。</p>
+                    <v-btn class="mt-5" color="secondary" block @click="resume">再接続</v-btn>
+                </template>
                 <template v-else-if="connected">
-                    <p>視聴に必要なファイルを準備しています...</p>
+                    <p>{{ready ? '自宅のサーバーに接続しています...' : '視聴に必要なファイルを準備しています...'}}</p>
                     <v-progress-linear class="mt-5" color="primary" indeterminate />
                 </template>
                 <template v-else-if="failed">
@@ -16,10 +20,10 @@
                     <v-btn class="mt-5" color="secondary" block @click="start">再試行</v-btn>
                 </template>
                 <template v-else-if="verification">
-                    <p class="text-break">{{host}} に表示された確認コードと一致する場合だけ許可してください。</p>
-                    <p class="text-h5 text-center my-4">{{verification}}</p>
-                    <v-btn color="secondary" block :loading="waiting" @click="confirm">接続を許可</v-btn>
-                    <v-btn class="mt-2" variant="text" block @click="cancel">キャンセル</v-btn>
+                    <p class="text-break">{{host}} に表示された確認番号と一致することを確認し、自宅の HonomiTV で「許可」を押してください。</p>
+                    <p class="text-h5 text-center my-4">{{verification.slice(0, 5)}} {{verification.slice(5)}}</p>
+                    <v-progress-linear class="mb-4" color="primary" indeterminate />
+                    <v-btn variant="text" block @click="cancel">キャンセル</v-btn>
                 </template>
                 <template v-else-if="pin">
                     <p>自宅の HonomiTV の「設定」→「アカウント」→「外出先の端末を HonoLink で連携」に、次の PIN を入力してください。</p>
@@ -36,11 +40,12 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watchEffect } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 
 import { pairHonoLink } from '@/services/HonoLink';
 
 const props = defineProps<{signedIn: boolean}>();
+const emit = defineEmits<{connected: []}>();
 const connected = ref(props.signedIn);
 const ready = ref(!!navigator.serviceWorker?.controller);
 const installFailed = ref(false);
@@ -49,7 +54,6 @@ const host = ref('');
 const verification = ref('');
 const waiting = ref(false);
 const failed = ref(false);
-let approve: () => void;
 
 // 連携と並行してプリキャッシュを進め、両方が完了してから視聴画面に移る。
 onMounted(async () => {
@@ -69,17 +73,26 @@ onMounted(async () => {
     }
 });
 
-watchEffect(() => {
-    if (connected.value && ready.value) location.replace('/');
-});
+// API のタイムアウトを開始する前に、共有先のタブでログインの確認まで完了する。
+function resume() {
+    failed.value = false;
+    const {port1, port2} = new MessageChannel();
+    port1.onmessage = ({data}) => {
+        port1.close();
+        if (data === 'ready') emit('connected');
+        else failed.value = true;
+    };
+    navigator.serviceWorker.controller!.postMessage({type: 'honolink-ready'}, [port2]);
+}
+
+watch([connected, ready], () => {
+    if (!connected.value || !ready.value) return;
+    if (!navigator.serviceWorker.controller) location.reload();
+    else resume();
+}, {immediate: true});
 
 function cancel() {
     location.reload();
-}
-
-function confirm() {
-    waiting.value = true;
-    approve();
 }
 
 async function start() {
@@ -90,11 +103,10 @@ async function start() {
     try {
         await pairHonoLink({
             showPin(value) { pin.value = value; },
-            approve(name, code) {
+            showVerification(name, code) {
                 host.value = name;
                 verification.value = code;
                 waiting.value = false;
-                return new Promise<void>(resolve => { approve = resolve; });
             },
         });
         connected.value = true;

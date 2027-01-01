@@ -9,6 +9,7 @@ import mpegts from 'mpegts.js';
 import { nextTick, watch } from 'vue';
 
 import APIClient from '@/services/APIClient';
+import { usesHonoLinkTransport } from '@/services/HonoLink';
 import OfflineVideos from '@/services/OfflineVideos';
 import CustomBufferController from '@/services/player/CustomBufferController';
 import LivePlaybackSession, { type ILivePlaybackSession } from '@/services/player/LivePlaybackSession';
@@ -497,6 +498,10 @@ class PlayerController {
         // 現行 mpegts.js には Worker 内の HEVC 対応を確認する API がないため、
         // HEVC 再生時だけ Worker を無効化し、未検証の Worker 経路へ入らないようにする。
         const is_hevc_video_supported_in_worker = false;
+
+        // HonoLink の Service Worker は fetch 元の clientId に DataChannel の要求を返す。
+        // 直結時は MSE とトランスマクサーの両方を接続を所有する Window で動かす。
+        const use_mpegts_worker = !usesHonoLinkTransport();
 
         // WebGL2 がサポートされていて、かつデバイスが自動デインタレースに対応していない場合は、
         // mpeg2toh264 で再生する際に YADIF Deinterlacer を有効にする
@@ -1159,13 +1164,13 @@ class PlayerController {
                 // mpegts.js
                 mpegts: {
                     config: {
-                        // Web Worker を有効にする
-                        enableWorker: true,
+                        // 通常の HTTP 配信では Web Worker を有効にする
+                        enableWorker: use_mpegts_worker,
                         // Media Source Extensions API 向けの Web Worker を有効にする
                         // メインスレッドから再生処理を分離することで、低スペック端末で DOM 描画の遅延が影響して映像再生が詰まる問題が解消される
                         // MSE in Worker が使えない環境では自動的に mpegts.js 側でフォールバックされるため、基本的に true を設定する
                         // ただし Windows 版 Microsoft Edge では MSE in Worker 有効時のみ H.265 / HEVC 再生が動作しないため、この場合のみ無効化する
-                        enableWorkerForMSE: (is_hevc_playback === true && is_hevc_video_supported_in_worker === false) ? false : true,
+                        enableWorkerForMSE: use_mpegts_worker && !(is_hevc_playback && !is_hevc_video_supported_in_worker),
                         // 再生開始まで 2048KB のバッファを貯める (?)
                         // あまり大きくしすぎてもどうも効果がないようだが、小さくしたり無効化すると特に Safari で不安定になる
                         enableStashBuffer: true,

@@ -73,12 +73,12 @@
                     </div>
                 </template>
 
-                <!-- 接続中 / 端末側の許可待ち -->
+                <!-- 接続中 -->
                 <div v-else class="honolink-status" role="status" aria-live="polite">
                     <v-progress-circular indeterminate color="primary" size="42" width="3.5" />
                     <div class="honolink-status__text">
-                        <strong>{{attempt.state === 'pending' ? '端末側の許可を待っています…' : '端末に接続しています…'}}</strong>
-                        <span>{{attempt.state === 'pending' ? '端末の画面で「許可」を選択してください。' : '安全な直接接続を確立しています。'}}</span>
+                        <strong>端末に接続しています…</strong>
+                        <span>安全な直接接続を確立しています。</span>
                     </div>
                 </div>
 

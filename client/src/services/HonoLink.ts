@@ -74,6 +74,7 @@ function inbox(socket: WebSocket | RTCDataChannel) {
         while (true) {
             const frame = JSON.parse((await reader.read()).value!);
             if (frame.type === type) return frame;
+            if (frame.type === 'error' && frame.code === 'offline') throw new Error('offline');
             check(['pending', 'sent', 'closed'].includes(frame.type));
         }
     };
@@ -81,19 +82,41 @@ function inbox(socket: WebSocket | RTCDataChannel) {
 
 interface Pairing {
     showPin: (pin: string) => void;
-    approve: (name: string, verification: string) => Promise<void>;
+    showVerification: (name: string, verification: string) => void;
 }
 
-async function connect(token: string, binding: Binding, invitation?: string, pairing?: Pairing) {
+async function connect(token: string, binding: Binding, invitation?: string, pairing?: Pairing, fastProbe = false) {
     check(binding.keyAlg === keyAlg && (!!pairing || binding.peerAlg === keyAlg));
     const {keys, session} = binding;
     const local = encode(keys.publicKey);
     const sign = (data: Uint8Array) => ml_dsa65.sign(data, keys.secretKey);
-    const ws = new WebSocket(import.meta.env.VITE_HONOLINK_URL ?? 'wss://hono.fleth.link/v1/pair');
-    const receive = inbox(ws);
+    // 接続が開く前だけ別の入口へ切り替える。challenge は open 直後から受け取る。
+    const urls = import.meta.env.VITE_HONOLINK_URL ? [import.meta.env.VITE_HONOLINK_URL] :
+        ['wss://hono.fleth.link/v1/pair', 'wss://honolink-api.huggy.moe/v1/pair'];
+    let openedSocket: {socket: WebSocket; receive: ReturnType<typeof inbox>} | undefined;
+    for (const url of urls) {
+        const socket = new WebSocket(url);
+        const readFrame = inbox(socket);
+        const connected = await new Promise<boolean>(resolve => {
+            const timer = window.setTimeout(() => resolve(false), 8000);
+            socket.onopen = () => { clearTimeout(timer); resolve(true); };
+            socket.addEventListener('close', () => { clearTimeout(timer); resolve(false); }, {once: true});
+        });
+        if (connected) {
+            openedSocket = {socket, receive: readFrame};
+            break;
+        }
+        socket.close();
+    }
+    if (!openedSocket) throw new Error('signal_unreachable');
+    const {socket: ws, receive} = openedSocket;
     const send = (type: string, fields: object) => ws.send(JSON.stringify({type, request_id: crypto.randomUUID(), ...fields}));
-    const timeout = window.setTimeout(() => ws.close(), pairing ? 300000 : 60000);
     let pc: RTCPeerConnection | undefined;
+    let iceTimer: number | undefined;
+    const timeout = window.setTimeout(() => {
+        ws.close();
+        pc?.close();
+    }, pairing ? 300000 : 60000);
     try {
         const challenge = await receive('challenge');
         const proof = ['HonoLink/v1/device', keyAlg, applet, application, local, challenge.nonce].join('\n');
@@ -177,8 +200,8 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
         if (pairing) {
             await signal({type: 'device', name: 'HonomiTV Web'});
             const remoteHost = await next('host');
-            const approved = next('approved');
-            await Promise.all([pairing.approve(remoteHost.name, hex(new Uint8Array(material.slice(64))).toUpperCase()), approved]);
+            pairing.showVerification(remoteHost.name, hex(new Uint8Array(material.slice(64))).toUpperCase());
+            await next('approved');
             await signal({type: 'approved'});
         }
 
@@ -186,14 +209,18 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
         pc = new RTCPeerConnection({iceServers: import.meta.env.VITE_HONOLINK_URL ? [] : [{urls: 'stun:stun.cloudflare.com:3478'}]});
         const control = pc.createDataChannel('control');
         const direct = inbox(control);
-        const opened = new Promise<void>((resolve, reject) => {
-            control.onopen = () => resolve();
-            control.onerror = reject;
-            ws.addEventListener('close', () => reject(new Error('ICE disconnected')));
+        const opened = new Promise<boolean>(resolve => {
+            control.onopen = () => resolve(true);
+            control.onerror = () => resolve(false);
+            ws.addEventListener('close', () => resolve(false));
+            pc!.onconnectionstatechange = () => {
+                if (['failed', 'closed'].includes(pc!.connectionState)) resolve(false);
+            };
         });
         await pc.setLocalDescription(await pc.createOffer());
         if (pc.iceGatheringState !== 'complete') {
-            await new Promise<void>(resolve => {
+            await new Promise<void>((resolve, reject) => {
+                ws.addEventListener('close', () => reject(new Error('HonoLink disconnected')), {once: true});
                 pc!.onicegatheringstatechange = () => {
                     if (pc!.iceGatheringState === 'complete') resolve();
                 };
@@ -205,7 +232,10 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
         const answer = await next('answer');
         check(ml_dsa65.verify(decode(answer.signature), bytes(header + 'answer\n' + answer.sdp), host));
         await pc.setRemoteDescription({type: 'answer', sdp: answer.sdp});
-        await opened;
+        // 自動再接続の先頭 2 回は候補の疎通を短時間で判定し、次は通常の期限まで待つ。
+        if (fastProbe) iceTimer = window.setTimeout(() => pc?.close(), 5000);
+        if (!await opened) throw new Error('ice_failed');
+        clearTimeout(iceTimer);
         control.send(JSON.stringify({type: 'hello', device_name: 'HonomiTV Web', capabilities: ['honolink']}));
         const login = await direct('host');
         if (pairing) {
@@ -234,6 +264,7 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
         throw error;
     } finally {
         clearTimeout(timeout);
+        clearTimeout(iceTimer);
         ws.close();
     }
 }
@@ -260,20 +291,43 @@ export async function allowHonoLink() {
 }
 
 let active: {token: string; peer: Promise<RTCPeerConnection>} | undefined;
+let shared = false;
+
+// 独立サイトと、宅内 HTTP から直結に切り替わったページでは、要求を接続元の Window から送る。
+export function usesHonoLinkTransport(): boolean {
+    return import.meta.env.MODE === 'honolink' || shared || (active !== undefined && active.token === Utils.getAccessToken());
+}
 
 // 同時に届いた番組表や画像の要求は同じ接続の確立を待ち、要求ごとにチャネルを開く。
 async function resume(token: string) {
     const binding: Binding | undefined = await (await database()).get('bindings', hex(await hash(bytes(token))));
     check(!!binding);
-    const pc = await connect(token, binding);
-    check(!!pc);
-    pc.onconnectionstatechange = () => {
-        if (['failed', 'closed'].includes(pc.connectionState) && active?.token === token) active = undefined;
-    };
-    return pc;
+    let ice = 0;
+    let signal = 0;
+    let offline = 0;
+    while (true) {
+        check(Utils.getAccessToken() === token);
+        try {
+            const pc = await connect(token, binding, undefined, undefined, ice < 2);
+            check(!!pc);
+            return pc;
+        } catch (error) {
+            if (!(error instanceof Error)) throw error;
+            let delay: number | undefined;
+            switch (error.message) {
+                case 'ice_failed': delay = [350, 1000][ice++]; break;
+                case 'signal_unreachable':
+                case 'HonoLink disconnected': delay = [1000, 3000][signal++]; break;
+                case 'offline': delay = [2000][offline++]; break;
+            }
+            if (delay === undefined) throw error;
+            await Utils.sleep(delay / 1000);
+        }
+    }
 }
 
 export async function forgetHonoLink() {
+    shared = false;
     const token = Utils.getAccessToken();
     if (!token) return;
     const connection = active;
@@ -283,16 +337,67 @@ export async function forgetHonoLink() {
 }
 
 export function listenHonoLink() {
+    let ownerToken: string | undefined;
+    // 同じログインの並列要求は再接続中も一つの Promise を共有する。
+    function acquire(token: string) {
+        if (active?.token === token) return active.peer;
+        const connection = {token, peer: resume(token)};
+        ownerToken = token;
+        active = connection;
+        void connection.peer.then(pc => {
+            if (active !== connection) {
+                pc.close();
+                return;
+            }
+            const closed = new Promise<void>(resolve => {
+                pc.onconnectionstatechange = () => {
+                    if (pc.connectionState !== 'failed' && pc.connectionState !== 'closed') return;
+                    if (active === connection) active = undefined;
+                    pc.close();
+                    resolve();
+                };
+            });
+            void navigator.locks.request('honolink-peer', () => closed);
+        }, () => {
+            if (active === connection) active = undefined;
+        });
+        return connection.peer;
+    }
+
+    // 復帰時に接続が失われていれば新しい ICE 候補で再開する。
+    const recover = async () => {
+        const connection = active;
+        const token = Utils.getAccessToken();
+        if (!token || ownerToken !== token || document.hidden || !navigator.onLine) return;
+        if (!connection) {
+            await acquire(token);
+            return;
+        }
+        const pc = await connection.peer;
+        if (connection !== active || pc.connectionState === 'connected') return;
+        active = undefined;
+        pc.close();
+        await acquire(connection.token);
+    };
+    const onResume = () => void recover().catch(error => console.warn('HonoLink resume failed:', error));
+    window.addEventListener('online', onResume);
+    navigator.connection?.addEventListener('change', onResume);
+    document.addEventListener('visibilitychange', onResume);
     navigator.serviceWorker?.addEventListener('message', async ({data, ports}) => {
-        if (data?.type !== 'honolink-http') return;
+        if (data?.type === 'honolink-shared') shared = true;
+        if (data?.type !== 'honolink-http' && data?.type !== 'honolink-ready') return;
         const port = ports[0];
         const token = Utils.getAccessToken();
         let channel: RTCDataChannel | undefined;
         try {
             check(!!token);
-            if (active?.token !== token) active = {token, peer: resume(token)};
-            const pc = await active.peer;
+            const pc = await acquire(token);
             check(Utils.getAccessToken() === token);
+            if (data.type === 'honolink-ready') {
+                port.postMessage('ready');
+                port.close();
+                return;
+            }
             const dc = channel = pc.createDataChannel('http');
             dc.binaryType = 'arraybuffer';
             port.onmessage = ({data: action}) => {
@@ -313,7 +418,6 @@ export function listenHonoLink() {
                 port.close();
             };
         } catch {
-            if (!channel && active?.token === token) active = undefined;
             channel?.close();
             port.postMessage('closed');
             port.close();

@@ -14,7 +14,6 @@ import Message from '@/message';
 import FloatingVue from '@/plugins/floating-vue';
 import vuetify from '@/plugins/vuetify';
 import router from '@/router';
-import { listenHonoLink } from '@/services/HonoLink';
 import OfflineVideos from '@/services/OfflineVideos';
 import playbackSession from '@/services/player/PlaybackSessionController';
 import useSettingsStore, {
@@ -31,7 +30,6 @@ import Utils from '@/utils';
 // スムーズスクロール周りの API の polyfill を適用
 // Element.scrollInfoView() のオプション指定を使うために必要
 SeamlessScrollPolyfill();
-listenHonoLink();
 
 // ***** Vue アプリケーションの初期化 *****
 
