@@ -5,6 +5,7 @@ from typing import Any, ClassVar, Literal
 
 import anyio
 
+from app.metadata.BackgroundWorker import background_worker
 from app.utils.DriveIOLimiter import DriveIOLimiter
 from app.utils.ProcessLimiter import ProcessLimiter
 
@@ -32,6 +33,8 @@ class RecordedAnalysisScheduler:
         """
 
         cls._playbacks.add(session)
+        if len(cls._playbacks) == 1:
+            background_worker.setPlayback(True)
         if cls._running is not None and cls._running.cancelling() == 0:
             cls._interrupted = cls._running.cancel()
 
@@ -46,6 +49,8 @@ class RecordedAnalysisScheduler:
         """
 
         cls._playbacks.discard(session)
+        if not cls._playbacks:
+            background_worker.setPlayback(False)
         cls._wakeNext()
 
     @classmethod

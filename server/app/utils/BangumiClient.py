@@ -17,6 +17,7 @@ from tortoise.exceptions import IntegrityError
 
 from app import logging, schemas
 from app.constants import API_REQUEST_HEADERS, HTTPX_CLIENT
+from app.metadata.BackgroundWorker import background_worker
 from app.metadata.SeriesIndexer import IsStrictSeriesTitlePrefix, NormalizeSeriesTitle
 from app.metadata.SeriesMerger import SeriesMerger
 from app.models.RecordedProgram import RecordedProgram
@@ -591,6 +592,22 @@ class BangumiClient:
 
 
     @classmethod
+    async def syncLinkedUser(cls, user_id: int) -> int:
+        """
+        Args:
+            user_id: 連携操作を行ったユーザーの ID
+
+        Returns:
+            int: 定期同期と同じワーカーで照合した Series 数
+        """
+
+        user = await User.get_or_none(id=user_id)
+        if user is None or user.bangumi_access_token is None:
+            return 0
+        return await cls.syncUserCollections(user)
+
+
+    @classmethod
     def scheduleUserCollectionSync(cls, user: User) -> None:
         """
         アカウント連携直後のコレクション一覧同期を API レスポンスと切り離して開始する。
@@ -604,12 +621,12 @@ class BangumiClient:
 
         async def Sync() -> None:
             try:
-                matched_series_count = await cls.syncUserCollections(user)
+                matched_series_count = await background_worker.call(cls.syncLinkedUser, user.id)
                 logging.info(
                     f'[BangumiClient][scheduleUserCollectionSync] Synchronized Bangumi collections. '
                     f'[konomitv_user_id: {user.id}, matched_series: {matched_series_count}]',
                 )
-            except (httpx.HTTPError, ValueError) as ex:
+            except RuntimeError as ex:
                 logging.error(
                     f'[BangumiClient][scheduleUserCollectionSync] Failed to synchronize Bangumi collections. '
                     f'[konomitv_user_id: {user.id}]',

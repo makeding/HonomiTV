@@ -2,7 +2,6 @@
 import base64
 import hashlib
 import multiprocessing
-import multiprocessing.context
 import os
 import pkgutil
 import secrets
@@ -107,7 +106,6 @@ LIBRARY_PATH = {
 ## 子プロセス側の処理は Windows (spawn) と同じく、サーバー設定の読み込みと DB への接続を子プロセス自身で行うように実装されている
 ## リロードモードのサーバー本体は Uvicorn が spawn 方式で起動した子プロセスで動き、親で設定したプロセス全体の既定の起動方式は引き継がれないため、
 ## set_start_method() ではなく、ProcessPoolExecutor の mp_context に渡して起動方式を明示する
-PROCESS_POOL_CONTEXT: multiprocessing.context.BaseContext
 if sys.platform == 'linux':
     PROCESS_POOL_CONTEXT = multiprocessing.get_context('forkserver')
 else:

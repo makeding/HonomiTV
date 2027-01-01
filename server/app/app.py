@@ -19,9 +19,8 @@ from app.constants import (
     QUALITY,
     VERSION,
 )
+from app.metadata.BackgroundWorker import Periodic, background_worker
 from app.metadata.CaptureScanTask import CaptureScanTask
-from app.metadata.RecordedScanTask import RecordedScanTask
-from app.metadata.SeriesIndexer import SeriesIndexer
 from app.models.Channel import Channel
 from app.models.Program import Program
 from app.routers import (
@@ -49,16 +48,11 @@ from app.routers import (
 )
 from app.streams.LiveStream import LiveStream
 from app.utils import HonoLink
-from app.utils.BangumiClient import BangumiClient
-from app.utils.BangumiTokenManager import BangumiTokenManager
 from app.utils.edcb.EDCBTuner import EDCBTuner
 from app.utils.EventLoopBlockDetector import (
     StartEventLoopBlockDetector,
     StopEventLoopBlockDetector,
 )
-from app.utils.FastAPITaskUtil import repeat_every
-from app.utils.GGuide import SaveRecordedGGuideImages
-from app.utils.HardwareDevice import InitializeVAAPIHardwareDevices
 from app.utils.JellyfinClient import JellyfinClient
 from app.utils.ServerDiscovery import ServerDiscovery
 from app.utils.TorneClient import TorneClient
@@ -243,7 +237,7 @@ tortoise.contrib.fastapi.register_tortoise(
 )
 
 # サーバーの起動時に実行する
-recorded_scan_task: RecordedScanTask | None = None
+session_tasks: set[asyncio.Task[None]] = set()
 capture_scan_task: CaptureScanTask | None = None
 discovery_transport: asyncio.DatagramTransport | None = None
 @app.on_event('startup')
@@ -255,11 +249,8 @@ async def StartServerDiscovery():
 
 @app.on_event('startup')
 async def Startup():
-    global recorded_scan_task
     global capture_scan_task
 
-    # Linux の DRI render node を起動時に一度だけ検証し、CM 解析で共有する。
-    await InitializeVAAPIHardwareDevices()
     await HonoLink.RestoreBindings(app)
 
     # チャンネル情報を更新
@@ -271,10 +262,6 @@ async def Startup():
     # 番組情報を更新
     await Program.update()
 
-    # 既存録画も含めて確定的に解析できる作品を Series へ関連付ける
-    ## EDCB / EPGStation 構成では RecordedScanTask の起動時一括スキャンが動かないため、バックエンドに依存せずここで実行する。
-    await SeriesIndexer.rebuild()
-
     # 全てのチャンネル&品質のライブストリームを初期化する
     for channel in await Channel.filter(is_watchable=True).order_by('channel_number'):
         # 映像チャンネルのみ、放送 TS を直接出力するオリジナル画質を用意する
@@ -284,77 +271,18 @@ async def Startup():
         for quality in QUALITY:
             LiveStream(channel.display_channel_id, quality)
 
-    # 録画バックエンドの有無に応じて、ローカル監視とバックエンド同期を明確に分離して開始する。
-    recorded_scan_task = RecordedScanTask()
-    if CONFIG.general.backend == 'Mirakurun':
-        # Mirakurun は録画バックエンドを持たないため、録画フォルダの一括スキャンと変更監視を開始する。
-        # 録画ファイルの量次第では更新確認に時間がかかるため、start() 内で非同期タスクとして実行する。
-        # ref: https://docs.astral.sh/ruff/rules/asyncio-dangling-task/
-        await recorded_scan_task.start()
-    else:
-        # EDCB / EPGStation はバックエンド API が返した録画だけを同期し、録画フォルダの全件スキャン・変更監視は開始しない。
-        await recorded_scan_task.startBackendRecordingSync()
+    # 録画の監視・同期、手動操作と定期更新は専用のワーカーで実行する。
+    await background_worker.start()
 
-    # キャプチャフォルダの一括スキャンと監視を開始する
+    # キャプチャの監視はアップロード・削除と同じパスロックを共有する。
     capture_scan_task = CaptureScanTask()
     await capture_scan_task.start()
 
-# サーバー設定で指定された時間 (デフォルト: 15分) ごとに1回、チャンネル情報と番組情報を更新する
-# チャンネル情報は頻繁に変わるわけではないけど、手動で再起動しなくても自動で変更が適用されてほしい
-# 番組情報の更新処理はかなり重くストリーム配信などの他の処理に影響してしまうため、マルチプロセスで実行する
-@app.on_event('startup')
-@repeat_every(
-    seconds = CONFIG.general.program_update_interval * 60,
-    wait_first = CONFIG.general.program_update_interval * 60,
-    logger = logging.logger,
-)
-async def UpdateChannelAndProgram():
-    await Channel.update()
-    await Channel.updateJikkyoStatus()
-    await Program.update(multiprocess=True)
-
-# 予約画面を開いていなくても、録画に対応する Gガイド画像を保存する。
-@app.on_event('startup')
-@repeat_every(seconds=15 * 60, wait_first=30, logger=logging.logger)
-async def UpdateRecordedGGuideImages():
-    await SaveRecordedGGuideImages()
-
-# 30秒に1回、ニコニコ実況関連のステータスを更新する
-@app.on_event('startup')
-@repeat_every(seconds=0.5 * 60, wait_first=0.5 * 60, logger=logging.logger)
-async def UpdateChannelJikkyoStatus():
-    await Channel.updateJikkyoStatus()
-
-# 失われたブラウザ接続や上流の一時障害で残ったネットテレビの LiveStream を回収する。
-@app.on_event('startup')
-@repeat_every(seconds=30, wait_first=30, logger=logging.logger)
-async def CollectExpiredNetworkTVSessions():
-    await JellyfinClient.collect_expired_playbacks()
-
-# 30分に1回、連携済み Bangumi アカウントの在看・看過一覧から Series の条目情報を更新する。
-## 条目検索を Series ごとに行わず、アカウントごとの收藏一覧を候補プールとして一括照合する。
-@app.on_event('startup')
-@repeat_every(seconds=30 * 60, wait_first=10, logger=logging.logger)
-async def UpdateBangumiCollections():
-    await BangumiClient.syncAllLinkedUsers()
-
-# 視聴や收藏同期の有無に依存せず、失効前に個人トークンを後継へ更新する。
-@app.on_event('startup')
-@repeat_every(seconds=BangumiTokenManager.CHECK_INTERVAL_SECONDS, wait_first=10, logger=logging.logger)
-async def RenewBangumiTokens():
-    await BangumiTokenManager.renewAllLinkedUsers()
-
-# 通常の起動処理が完了してからイベントループの応答性を監視し、実行中の同期ブロックを次回発生時に捕捉する。
-@app.on_event('startup')
-async def StartEventLoopBlockDetection():
+    # HTTP プロセスにだけ存在するセッションと番組表のキャッシュを更新する。
+    session_tasks.add(asyncio.create_task(Periodic(JellyfinClient.collect_expired_playbacks, 30, 30)))
+    session_tasks.add(asyncio.create_task(Periodic(TorneClient.updateToruCounts, 3 * 60 * 60, 0)))
     StartEventLoopBlockDetector()
 
-# 3時間に1回、トル数 (torne の利用者がその番組を録画予約している数) を更新する
-# トル数は実況勢いほどリアルタイム更新が求められず傾向さえ掴めれば十分であることから、更新間隔を長く取っている
-@app.on_event('startup')
-@repeat_every(seconds=3 * 60 * 60, logger=logging.logger)
-async def UpdateToruCounts():
-    await TorneClient.updateToruCounts()
 
 # サーバーの終了時に実行する
 cleanup = False
@@ -389,10 +317,12 @@ async def Shutdown():
     if capture_scan_task is not None:
         await capture_scan_task.stop()
         capture_scan_task = None
-    global recorded_scan_task
-    if recorded_scan_task is not None:
-        await recorded_scan_task.stop()
-        recorded_scan_task = None
+    for task in session_tasks:
+        task.cancel()
+    await asyncio.gather(*session_tasks, return_exceptions=True)
+    session_tasks.clear()
+    await background_worker.stop()
+
 
     # 非同期タスクの終了処理が完全に終わるよう、もう少しだけ待つ
     # この待機を省略すると LiveEncodingTask などの終了前に Tortoise ORM の DB 接続が閉じられ、エラートレースバックが出力される

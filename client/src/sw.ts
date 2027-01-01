@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { cleanupOutdatedCaches, createHandlerBoundToURL, matchPrecache, precacheAndRoute } from 'workbox-precaching';
+import { addPlugins, cleanupOutdatedCaches, createHandlerBoundToURL, matchPrecache, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 
 import OfflineVideos from '@/services/OfflineVideos';
@@ -25,6 +25,31 @@ self.addEventListener('message', (event) => {
         event.waitUntil(self.skipWaiting());
     }
 });
+
+// 静的サイトの SPA ルーティングは、未配信の JS にも 200 で index.html を返すことがある。
+// 既存の誤ったエントリーはキャッシュミスとして扱い、インストール時に正しい JS へ置き換える。
+function isHTMLForScript(request: Request, response: Response): boolean {
+    return new URL(request.url).pathname.endsWith('.js') &&
+        response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() === 'text/html';
+}
+
+addPlugins([{
+    async cachedResponseWillBeUsed({request, cachedResponse}) {
+        if (cachedResponse && isHTMLForScript(request, cachedResponse)) return null;
+        return cachedResponse;
+    },
+    async requestWillFetch({request}) {
+        // ハッシュ付き JS でも HTTP キャッシュに残った HTML を再利用せず、配信元から取得する。
+        if (new URL(request.url).pathname.endsWith('.js')) return new Request(request, {cache: 'reload'});
+        return request;
+    },
+    async fetchDidSucceed({request, response}) {
+        if (isHTMLForScript(request, response)) {
+            throw new Error(`Expected JavaScript but received HTML: ${request.url}`);
+        }
+        return response;
+    },
+}]);
 
 // Vite がビルドごとのアプリ資産一覧を注入し、従来の generateSW と同じ範囲を事前キャッシュする
 precacheAndRoute(self.__WB_MANIFEST);

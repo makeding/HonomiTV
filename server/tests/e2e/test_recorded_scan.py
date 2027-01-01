@@ -4,20 +4,36 @@
 import asyncio
 import os
 import shutil
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import anyio
 import httpx2 as httpx
-import pytest
+import pytest_asyncio
 
 from app.constants import JST, THUMBNAILS_DIR
-from app.metadata.RecordedScanTask import RecordedScanTask
+from app.metadata import BackgroundJobs
+from app.metadata.BackgroundWorker import background_worker
 from app.models.RecordedVideo import RecordedVideo
 from app.utils.GGuide import GetRecordedGGuideImagePath, SaveRecordedGGuideImages
 from tests.conftest import FAKE_MIRAKURUN, FIXTURES_DIR, RECORDED_FOLDER
+from tests.RecordingWorker import BlockWorker, ClearPending, SetScanSettings
+from tests.RecordingWorker import IsPending as IsPendingMove
+
+
+@pytest_asyncio.fixture
+async def scan_settings(client: httpx.AsyncClient) -> AsyncGenerator[None]:
+    """
+    Args:
+        client: ワーカーが起動済みのアプリケーション
+
+    Returns:
+        AsyncGenerator[None]: テスト後にワーカー内の設定を復元する
+    """
+
+    yield
+    await background_worker.call(SetScanSettings)
 
 
 async def WaitUntil(condition: Callable[[], Awaitable[Any]], timeout: float = 30.0) -> Any:
@@ -132,6 +148,35 @@ async def IsRecordedProgramGone(client: httpx.AsyncClient, file_path: Path) -> b
 # -------------------------------------------------------------------------------------
 
 
+async def test_blocked_worker__http_and_database_still_respond(client: httpx.AsyncClient, tmp_path: Path) -> None:
+    """
+    Args:
+        client: 起動済みのサーバー
+        tmp_path: プロセス間の同期用ディレクトリ
+
+    Returns:
+        None: ワーカー停止中も画面と DB の読み取りは完了し、解除後に進捗取得が完了する
+    """
+
+    started = tmp_path / 'started'
+    release = tmp_path / 'release'
+    blocked = asyncio.create_task(background_worker.call(BlockWorker, started, release))
+    try:
+        async with asyncio.timeout(3):
+            while not started.exists():
+                await asyncio.sleep(0.01)
+            progress = asyncio.create_task(client.get('/api/maintenance/batch-scan/status'))
+            document, videos = await asyncio.gather(client.get('/'), client.get('/api/videos'))
+            assert document.status_code == 200 and 'id="app"' in document.text
+            assert videos.status_code == 200 and 'recorded_programs' in videos.json()
+            assert not progress.done()
+    finally:
+        release.touch()
+        await blocked
+    response = await progress
+    assert response.status_code == 200 and 'is_running' in response.json()
+
+
 async def test_manual_batch_scan__can_run_again_after_startup_scan(client: httpx.AsyncClient) -> None:
     """
     起動時の一括スキャンの実行中に手動の一括スキャンを実行すると 429 を返し、
@@ -140,7 +185,7 @@ async def test_manual_batch_scan__can_run_again_after_startup_scan(client: httpx
 
     # サーバーの起動時に始まった一括スキャンが終わってから、起動時と同じく、録画フォルダの一括スキャンを API を通さずに始める
     await WaitForStartupScan(client)
-    startup_scan = asyncio.create_task(RecordedScanTask().runBatchScan())
+    startup_scan = asyncio.create_task(background_worker.call(BackgroundJobs.BatchScan))
     await asyncio.sleep(0)
     response = await client.post('/api/maintenance/batch-scan/run')
     assert response.status_code == 429, response.text
@@ -320,13 +365,13 @@ async def test_recorded_file_copied__waits_for_original_to_be_removed(client: ht
     # 別のフォルダへ同じ中身のファイルを置くと、付け替えを保留して、一覧には元の録画番組だけが出る
     copied_path = PlaceRecording('terrestrial-tsreplace-h264.ts', recorded_folder / 'copy-destination', recorded_at)
     async def IsPending() -> bool:
-        return copied_path in RecordedScanTask().pending_moves
+        return await background_worker.call(IsPendingMove, copied_path)
     await WaitUntil(IsPending)
     assert await GetRecordedProgramByPath(client, copied_path) is None
     assert (await GetRecordedProgramByPath(client, original_path) or {}).get('id') == original_program['id']
 
     # サーバーを再起動して保留の記録が消えても、一括スキャンで保留に戻る
-    RecordedScanTask().pending_moves.clear()
+    await background_worker.call(ClearPending)
     response = await client.post('/api/maintenance/batch-scan/run')
     assert response.status_code == 204, response.text
     await WaitUntil(IsPending)
@@ -336,7 +381,7 @@ async def test_recorded_file_copied__waits_for_original_to_be_removed(client: ht
     original_path.unlink()
     moved_program = await WaitUntil(lambda: GetRecordedProgramByPath(client, copied_path))
     assert moved_program['id'] == original_program['id']
-    assert copied_path not in RecordedScanTask().pending_moves
+    assert not await IsPending()
 
     copied_path.unlink()
     await WaitUntil(lambda: IsRecordedProgramGone(client, copied_path))
@@ -345,22 +390,20 @@ async def test_recorded_file_copied__waits_for_original_to_be_removed(client: ht
 async def test_recorded_file_copied__original_removed_without_notification(
     client: httpx.AsyncClient,
     recorded_folder: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    scan_settings: None,
 ) -> None:
     """
     付け替えを保留している間に、元のファイルの削除イベントが届かずに消えても (通知があふれたときなど)、
     保留の見回りで元のファイルがなくなったことに気づき、同じ ID のまま付け替わる
     """
 
-    # 見回りの間隔を短くする
-    monkeypatch.setattr(RecordedScanTask, 'PENDING_MOVE_CHECK_INTERVAL_SECONDS', 1)
 
     # 監視していないフォルダを録画フォルダに加えて一括スキャンし、そのフォルダの録画を登録する
     ## このフォルダのファイルを消しても削除イベントは届かない
     await WaitForStartupScan(client)
     recorded_at = datetime(2019, 8, 12, 20, 45, tzinfo=JST)
     unwatched_folder = RECORDED_FOLDER.parent / 'unwatched'
-    monkeypatch.setattr(RecordedScanTask(), 'recorded_folders', [anyio.Path(recorded_folder), anyio.Path(unwatched_folder)])
+    await background_worker.call(SetScanSettings, folders=[recorded_folder, unwatched_folder], pending_interval=1)
     original_path = PlaceRecording('terrestrial-tsreplace-h264.ts', unwatched_folder, recorded_at)
     response = await client.post('/api/maintenance/batch-scan/run')
     assert response.status_code == 204, response.text
@@ -369,7 +412,7 @@ async def test_recorded_file_copied__original_removed_without_notification(
     # 監視している録画フォルダへ同じ中身のファイルを置くと、付け替えを保留する
     copied_path = PlaceRecording('terrestrial-tsreplace-h264.ts', recorded_folder / 'unwatched-destination', recorded_at)
     async def IsPending() -> bool:
-        return copied_path in RecordedScanTask().pending_moves
+        return await background_worker.call(IsPendingMove, copied_path)
     await WaitUntil(IsPending)
 
     # 元のファイルを消すと、削除イベントは届かないが、見回りで同じ ID のまま付け替わる
@@ -385,7 +428,7 @@ async def test_recorded_file_copied__original_removed_without_notification(
 async def test_recorded_file_copied__copy_paused_halfway(
     client: httpx.AsyncClient,
     recorded_folder: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    scan_settings: None,
 ) -> None:
     """
     別の場所へのコピーが途中で止まり、途中までの中身が録画済みとして登録されても、
@@ -393,7 +436,7 @@ async def test_recorded_file_copied__copy_paused_halfway(
     """
 
     # 書き込みが止まってから録画の完了とみなすまでの時間を短くする
-    monkeypatch.setattr(RecordedScanTask, 'RECORDING_COMPLETE_SECONDS', 2)
+    await background_worker.call(SetScanSettings, completion_interval=2)
 
     await WaitForStartupScan(client)
     recorded_at = datetime(2019, 8, 18, 20, 45, tzinfo=JST)
@@ -415,7 +458,7 @@ async def test_recorded_file_copied__copy_paused_halfway(
         file.write(content[len(content) * 8 // 10:])
     os.utime(copied_path, (recorded_at.timestamp(), recorded_at.timestamp()))
     async def IsPending() -> bool:
-        return copied_path in RecordedScanTask().pending_moves
+        return await background_worker.call(IsPendingMove, copied_path)
     await WaitUntil(IsPending)
     assert await GetRecordedProgramByPath(client, copied_path) is None
 
@@ -443,7 +486,7 @@ async def test_recorded_file_copied__original_deleted_by_api(
     original_program = await WaitUntil(lambda: GetRecordedProgramByPath(client, original_path))
     copied_path = PlaceRecording('terrestrial-tsreplace-h264.ts', recorded_folder / 'delete-destination', recorded_at)
     async def IsPending() -> bool:
-        return copied_path in RecordedScanTask().pending_moves
+        return await background_worker.call(IsPendingMove, copied_path)
     await WaitUntil(IsPending)
 
     # 元の録画番組を削除 API で消す (録画ファイルも消える)
@@ -480,7 +523,7 @@ async def test_recorded_file_moved_to_coarser_filesystem__keeps_same_record(clie
     moved_at = datetime(2019, 8, 15, 20, 45, 1, tzinfo=JST)
     moved_path = PlaceRecording('terrestrial-tsreplace-h264.ts', recorded_folder / 'coarse-destination', moved_at)
     async def IsPending() -> bool:
-        return moved_path in RecordedScanTask().pending_moves
+        return await background_worker.call(IsPendingMove, moved_path)
     await WaitUntil(IsPending)
     original_path.unlink()
 
@@ -497,7 +540,7 @@ async def test_recorded_file_moved_to_coarser_filesystem__keeps_same_record(clie
 async def test_recorded_folder_setting_changed__relinks_from_old_drive(
     client: httpx.AsyncClient,
     recorded_folder: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    scan_settings: None,
 ) -> None:
     """
     録画フォルダの設定を新しいドライブへ書き換え、古いドライブをつないだまま残しても、
@@ -513,7 +556,7 @@ async def test_recorded_folder_setting_changed__relinks_from_old_drive(
 
     # 録画フォルダの設定を新しいドライブだけにしたのと同じく、録画フォルダの一覧を差し替えてから、同じ中身のファイルを写す
     new_drive.mkdir()
-    monkeypatch.setattr(RecordedScanTask(), 'recorded_folders', [anyio.Path(new_drive)])
+    await background_worker.call(SetScanSettings, folders=[new_drive])
     copied_path = PlaceRecording('terrestrial-tsreplace-h264.ts', new_drive, recorded_at)
 
     # 古いドライブのファイルが見えていても、録画フォルダの外にあるので、同じ ID のまま新しいドライブへ付け替わる

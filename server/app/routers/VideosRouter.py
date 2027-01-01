@@ -30,6 +30,8 @@ from tortoise import connections
 
 from app import logging, schemas
 from app.constants import JST, STATIC_DIR, THUMBNAILS_DIR
+from app.metadata import BackgroundJobs
+from app.metadata.BackgroundWorker import background_worker
 from app.metadata.RecordedScanTask import (
     RecordedFileMetadataNotStableError,
     RecordedFileMetadataRefreshError,
@@ -47,10 +49,8 @@ from app.streams.RecordingPlaybackTracker import (
     RecordingPlaybackVideo,
 )
 from app.utils.DisconnectAwareFileResponse import DisconnectAwareFileResponse
-from app.utils.DriveIOLimiter import DriveIOLimiter
 from app.utils.GGuide import GetRecordedGGuideImagePath
 from app.utils.JikkyoClient import JikkyoClient
-from app.utils.ProcessLimiter import ProcessLimiter
 from app.utils.RecordedWebVTTSidecar import RecordedWebVTTSidecar
 from app.utils.TSInformation import TSInformation
 
@@ -1834,20 +1834,11 @@ async def VideoReanalyzeAPI(
     """
 
     try:
-        file_path = anyio.Path(recorded_program.recorded_video.file_path)
-        # メタデータ再解析を実行
-        ## 重いサムネイル生成と CM 解析は RecordedScanTask の管理下で継続させ、
-        ## メタデータの DB 更新が終わった時点で API レスポンスを返す。
-        await RecordedScanTask().processRecordedFile(
-            file_path = file_path,
-            # 既に DB に登録されている録画ファイルのメタデータを強制的に再解析する
-            force_update = True,
-            # 指定されたサービスID (複数チャンネル選択用)
-            selected_service_id = selected_service_id,
-            # CM 解析とサムネイル生成は数十秒以上掛かるため、HTTP リクエストを待たせない
-            wait_background_analysis = False,
-            # ファイル情報のみを再解析するかどうか
-            files_only = files_only,
+        await background_worker.call(
+            BackgroundJobs.Reanalyze,
+            recorded_program.recorded_video.file_path,
+            selected_service_id,
+            files_only,
         )
 
     except Exception as ex:
@@ -2028,19 +2019,7 @@ async def VideoThumbnailRegenerateAPI(
     """
 
     try:
-        # RecordedProgram モデルを schemas.RecordedProgram に変換
-        recorded_program_schema = schemas.RecordedProgram.model_validate(recorded_program, from_attributes=True)
-
-        # 自動解析と同じ1枠を共有し、再生成 API の連打で子プロセスを増やさない。
-        ## この API は同時に何度でも呼び出せてしまうため、制限がないと呼ばれた数だけサムネイル生成プロセスが fork されてしまう
-        ## RecordedScanTask の録画完了後のバックグラウンド解析と処理内容が同じなので、セマフォのキーと取得順序も揃えている
-        file_path = anyio.Path(recorded_program.recorded_video.file_path)
-        async with ProcessLimiter.getSemaphore('RecordedScanTask', max_concurrency=1):
-            # DriveIOLimiter で同一 HDD に対してのバックグラウンドタスクの同時実行数を原則1セッションに制限
-            async with await DriveIOLimiter.getSemaphore(file_path):
-                # サムネイル画像の再生成を実行
-                generator = ThumbnailGenerator.fromRecordedProgram(recorded_program_schema)
-                await generator.generateAndSave()
+        await background_worker.call(BackgroundJobs.RegenerateThumbnail, recorded_program.id)
 
     except Exception as ex:
         logging.error(f'[VideoThumbnailRegenerateAPI] Failed to regenerate thumbnails for video_id {recorded_program.id}:', exc_info=ex)

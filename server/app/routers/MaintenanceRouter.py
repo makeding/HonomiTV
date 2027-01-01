@@ -5,18 +5,15 @@ import os
 import signal
 import sys
 import threading
-import time
 from collections.abc import AsyncGenerator
-from typing import Annotated, Literal, TextIO, cast
+from typing import Annotated, Literal, TextIO
 
-import anyio
 import psutil
 from fastapi import APIRouter, Depends, Path, Request, status
 from fastapi.exceptions import HTTPException
 from fastapi.responses import Response
 from fastapi.security import OAuth2PasswordBearer
 from sse_starlette.sse import EventSourceResponse
-from tortoise import connections
 
 from app import logging, schemas
 from app.config import Config
@@ -24,17 +21,11 @@ from app.constants import (
     KONOMITV_ACCESS_LOG_PATH,
     KONOMITV_SERVER_LOG_PATH,
     RESTART_REQUIRED_LOCK_PATH,
-    THUMBNAILS_DIR,
 )
+from app.metadata import BackgroundJobs
+from app.metadata.BackgroundWorker import background_worker
 from app.metadata.CaptureScanTask import CaptureScanTask
-from app.metadata.CMSectionsDetector import CMSectionsDetector
-from app.metadata.RecordedAnalysisScheduler import RecordedAnalysisScheduler
-from app.metadata.RecordedScanTask import RecordedScanTask
-from app.metadata.ThumbnailGenerator import ThumbnailGenerator
-from app.models.Channel import Channel
-from app.models.Program import Program
 from app.models.RecordedProgram import RecordedProgram
-from app.models.RecordedVideo import RecordedVideo
 from app.models.User import User
 from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
 
@@ -45,15 +36,9 @@ router = APIRouter(
     prefix = '/api/maintenance',
 )
 
-# 録画フォルダの一括スキャン・バックグラウンド解析タスク・キャプチャフォルダの一括スキャン・データベースの最適化の asyncio.Task インスタンス
-batch_scan_task: asyncio.Task[None] | None = None
-background_analysis_task: asyncio.Task[None] | None = None
+# キャプチャの保存・削除と同じパスロックを使用する。
 capture_scan_task: asyncio.Task[None] | None = None
-database_vacuum_task: asyncio.Task[None] | None = None
-# バックグラウンド解析タスクの進捗 (BackgroundAnalysisStatusAPI が参照する)
-background_analysis_status = schemas.MaintenanceTaskStatus()
-# データベースの最適化の進捗 (DatabaseVacuumStatusAPI が参照する)
-database_vacuum_status = schemas.MaintenanceTaskStatus()
+
 
 
 async def GetCurrentAdminUserOrLocal(
@@ -211,9 +196,7 @@ async def UpdateDatabaseAPI():
     このメンテナンス機能は管理者ユーザーでなくてもアクセスできる。
     """
 
-    await Channel.update()
-    await Channel.updateJikkyoStatus()
-    await Program.update(multiprocess=True)
+    await background_worker.call(BackgroundJobs.UpdateDatabase)
 
 
 @router.post(
@@ -229,32 +212,8 @@ async def BatchScanAPI():
     このメンテナンス機能は管理者ユーザーでなくてもアクセスできる。
     """
 
-    global batch_scan_task
+    await background_worker.call(BackgroundJobs.BatchScan)
 
-    async def BatchScan():
-        global batch_scan_task
-        logging.info('Manual batch scan of recording folders has started.')
-
-        # 一括スキャンを実行
-        ## 起動時の自動スキャンの実行中に呼ばれた場合も runBatchScan() が 429 で失敗するので、失敗したときも None に戻す
-        try:
-            await RecordedScanTask().runBatchScan()
-        finally:
-            batch_scan_task = None  # 再度新しいタスクを作成できるように None にする
-
-        # 一括スキャンが完了した
-        logging.info('Manual batch scan of recording folders has finished.')
-
-    # タスクが実行中でない場合、新しくタスクを作成して実行
-    ## asyncio.create_task() で実行することで、API への HTTP コネクションが切断されてもタスクが継続される
-    if batch_scan_task is None:
-        batch_scan_task = asyncio.create_task(BatchScan())
-    else:
-        logging.warning('[MaintenanceRouter][BatchScanAPI] Batch scan of recording folders is already running.')
-        raise HTTPException(
-            status_code = status.HTTP_429_TOO_MANY_REQUESTS,
-            detail = 'Batch scan of recording folders is already running',
-        )
 
 
 @router.get(
@@ -269,7 +228,7 @@ async def BatchScanStatusAPI():
     total_count は登録済みの録画ファイルの件数を元にした目安で、新しく見つかった録画ファイルの分だけ途中で増えることがある。
     """
 
-    return RecordedScanTask().batch_scan_status
+    return await background_worker.call(BackgroundJobs.GetStatus, 'Scan')
 
 
 @router.post(
@@ -287,9 +246,8 @@ async def ManualScanFileAPI(
     JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
     """
 
-    # RecordedScanTask のインスタンスを取得し、指定されたファイルをスキャン
-    scan_task = RecordedScanTask()
-    await scan_task.scanSingleFile(request.path, force_update=True)
+    await background_worker.call(BackgroundJobs.ScanFile, request.path)
+
 
 
 @router.post(
@@ -304,86 +262,8 @@ async def BackgroundAnalysisAPI():
     このメンテナンス機能は管理者ユーザーでなくてもアクセスできる。
     """
 
-    global background_analysis_task
+    await background_worker.call(BackgroundJobs.StartAnalysis)
 
-    async def BackgroundAnalysis():
-        global background_analysis_task, background_analysis_status
-        logging.info('Manual background analysis has started.')
-
-        # CM 区間情報やサムネイルが未生成の録画ファイルを取得
-        ## 再生開始位置はオンデマンドで解決できるため、重い key_frames は取得しない
-        video_rows = await RecordedVideo.filter(status='Recorded').values(
-            'id',
-            'recorded_program_id',
-            'file_path',
-            'file_hash',
-            'duration',
-            'container_format',
-            'cm_sections',
-        )
-
-        # 手動処理も自動解析・サムネイル再生成と同じ枠を使い、同時起動で負荷が増えないようにする。
-        for video_row in video_rows:
-            file_path = anyio.Path(video_row['file_path'])
-            try:
-                if not await file_path.is_file():
-                    logging.warning(f'{file_path}: File not found. Skipping...')
-                    continue
-
-                # どちらかのサムネイルが未生成の場合は再生成する。
-                thumbnail_tile_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{video_row["file_hash"]}_tile.webp'
-                thumbnail_path = anyio.Path(str(THUMBNAILS_DIR)) / f'{video_row["file_hash"]}.webp'
-                if (not await thumbnail_tile_path.is_file()) or (not await thumbnail_path.is_file()):
-                    db_recorded_program = await RecordedProgram.all() \
-                        .select_related('recorded_video') \
-                        .select_related('channel') \
-                        .get_or_none(id=video_row['recorded_program_id'])
-                    if db_recorded_program is not None:
-                        recorded_program = schemas.RecordedProgram.model_validate(db_recorded_program, from_attributes=True)
-                        generator = ThumbnailGenerator.fromRecordedProgram(recorded_program)
-                        await RecordedAnalysisScheduler.run(file_path, 'Thumbnail', generator.generateAndSave)
-
-                # CM 区間情報が未解析の場合だけ検出する。
-                ## [] は「正常に解析したが CM 区間がなかった」ことを表す。
-                container_format = cast(Literal['MPEG-TS', 'MPEG-4', 'MMT/TLV'], video_row['container_format'])
-                if (
-                    video_row['cm_sections'] is None and
-                    CMSectionsDetector.shouldAnalyze(
-                        container_format,
-                        Config().video.enable_mmt_tlv_cm_analysis,
-                        Config().video.cm_detect_mode,
-                    )
-                ):
-                    db_recorded_program = await RecordedProgram.all() \
-                        .select_related('recorded_video') \
-                        .get_or_none(id=video_row['recorded_program_id'])
-                    detector = CMSectionsDetector(
-                        file_path = file_path,
-                        duration_sec = video_row['duration'],
-                        container_format = container_format,
-                        service_id = db_recorded_program.service_id if db_recorded_program is not None else None,
-                        cm_detect_mode = Config().video.cm_detect_mode,
-                    )
-                    await RecordedAnalysisScheduler.run(file_path, 'CM', detector.detectAndSave)
-
-            except Exception as ex:
-                logging.error(f'{file_path}: Error in background analysis:', exc_info=ex)
-                continue
-
-        # すべての録画ファイルのバックグラウンド解析が完了した
-        logging.info('Manual background analysis has finished processing all recorded files.')
-        background_analysis_task = None  # 再度新しいタスクを作成できるように None にする
-
-    # タスクが実行中でない場合、新しくタスクを作成して実行
-    ## asyncio.create_task() で実行することで、API への HTTP コネクションが切断されてもタスクが継続される
-    if background_analysis_task is None:
-        background_analysis_task = asyncio.create_task(BackgroundAnalysis())
-    else:
-        logging.warning('[MaintenanceRouter][BackgroundAnalysisAPI] Background analysis task is already running.')
-        raise HTTPException(
-            status_code = status.HTTP_429_TOO_MANY_REQUESTS,
-            detail = 'Background analysis task is already running',
-        )
 
 
 @router.get(
@@ -396,7 +276,7 @@ async def BackgroundAnalysisStatusAPI():
     バックグラウンド解析タスクの進捗を取得する。
     """
 
-    return background_analysis_status
+    return await background_worker.call(BackgroundJobs.GetStatus, 'Analysis')
 
 
 @router.post(
@@ -475,49 +355,12 @@ async def DatabaseVacuumAPI(
     """
     データベースを VACUUM で再構築し、テーブルごとに連続したページへ並べ直す。<br>
     大量のキャプチャや録画を登録した後に、検索や一覧の表示が遅くなった場合に利用する。<br>
-    実行中はほかの API リクエストがデータベースの処理を待つため、完了するまでサーバーが応答しなくなる。<br>
+    実行中は SQLite の書き込みロックが解放されるまで、ほかの更新処理が待機する。<br>
     JWT エンコードされたアクセストークンがリクエストの Authorization: Bearer に設定されていて、かつ管理者アカウントでないとアクセスできない。
     """
 
-    global database_vacuum_task
+    await background_worker.call(BackgroundJobs.Vacuum)
 
-    async def DatabaseVacuum():
-        global database_vacuum_task
-        logging.info('Database vacuum has started.')
-        timestamp = time.time()
-        database_vacuum_status.is_running = True
-
-        # サーバー全体で共有している DB 接続で VACUUM を実行する
-        ## 同じ接続を使うことで、実行中のほかの処理は失敗せずに VACUUM の完了を待つ
-        ## 別のプロセスで動く番組情報の更新は、実行中に書き込もうとすると SQLITE_BUSY で失敗し、次回の更新で書き込まれる
-        try:
-            connection = connections.get('default')
-            page_size = (await connection.execute_query_dict('PRAGMA page_size'))[0]['page_size']
-            before_page_count = (await connection.execute_query_dict('PRAGMA page_count'))[0]['page_count']
-            await connection.execute_script('VACUUM')
-            after_page_count = (await connection.execute_query_dict('PRAGMA page_count'))[0]['page_count']
-        finally:
-            database_vacuum_status.is_running = False
-            database_vacuum_task = None  # 再度新しいタスクを作成できるように None にする
-
-        # VACUUM が完了した
-        logging.info(
-            f'Database vacuum has finished. ({round(time.time() - timestamp, 1)} sec, '
-            f'{before_page_count * page_size / 1024 / 1024:.1f} MiB -> {after_page_count * page_size / 1024 / 1024:.1f} MiB)'
-        )
-
-    # タスクが実行中でない場合、新しくタスクを作成して実行
-    ## asyncio.create_task() で実行することで、API への HTTP コネクションが切断されてもタスクが継続される
-    if database_vacuum_task is None:
-        database_vacuum_task = asyncio.create_task(DatabaseVacuum())
-        # タスクの実行が完了するまで待機
-        await database_vacuum_task
-    else:
-        logging.warning('[MaintenanceRouter][DatabaseVacuumAPI] Database vacuum is already running.')
-        raise HTTPException(
-            status_code = status.HTTP_429_TOO_MANY_REQUESTS,
-            detail = 'Database vacuum is already running',
-        )
 
 
 @router.get(
@@ -532,7 +375,7 @@ async def DatabaseVacuumStatusAPI():
     実行中もデータベースを参照せずに応答する。
     """
 
-    return database_vacuum_status
+    return await background_worker.call(BackgroundJobs.GetStatus, 'Vacuum')
 
 
 @router.post(

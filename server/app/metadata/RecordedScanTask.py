@@ -20,6 +20,7 @@ from watchfiles import Change, awatch
 from app import logging, schemas
 from app.config import Config
 from app.constants import JST, PROCESS_POOL_CONTEXT, THUMBNAILS_DIR
+from app.metadata.BackgroundWorker import background_worker
 from app.metadata.CMSectionsDetector import CMSectionsDetector
 from app.metadata.MetadataAnalyzer import MetadataAnalyzer
 from app.metadata.RecordedAnalysisScheduler import RecordedAnalysisScheduler
@@ -947,7 +948,8 @@ class RecordedScanTask:
 
         file_path = anyio.Path(recorded_video.file_path)
         try:
-            stat = await file_path.stat()
+            # NAS の応答待ちと、静的ファイル配信用の AnyIO の実行枠を分離する。
+            stat = await asyncio.to_thread(os.stat, recorded_video.file_path)
         except (FileNotFoundError, OSError) as ex:
             raise RecordedFileMetadataRefreshError(f'Failed to stat recorded file: {file_path}') from ex
 
@@ -970,7 +972,7 @@ class RecordedScanTask:
         async with self._metadata_refresh_tasks_lock:
             refresh_task = self._metadata_refresh_tasks.get(file_path)
             if refresh_task is None:
-                refresh_task = asyncio.create_task(self.__refreshRecordedFileMetadata(file_path))
+                refresh_task = asyncio.create_task(background_worker.call(RecordedScanTask.refreshChangedFile, file_path))
                 self._metadata_refresh_tasks[file_path] = refresh_task
                 refresh_task.add_done_callback(
                     lambda completed_task: self.__handleMetadataRefreshTaskDone(file_path, completed_task)
@@ -1031,7 +1033,8 @@ class RecordedScanTask:
             self._metadata_refresh_tasks.pop(file_path, None)
 
 
-    async def __refreshRecordedFileMetadata(self, file_path: anyio.Path) -> None:
+    @classmethod
+    async def refreshChangedFile(cls, file_path: anyio.Path) -> None:
         """
         共有タスク内で録画ファイルのメタデータを再解析する。
 
@@ -1062,14 +1065,15 @@ class RecordedScanTask:
         ):
             return
 
-        if (datetime.now(tz=JST) - file_modified_at).total_seconds() < self.RECORDING_COMPLETE_SECONDS:
+        if (datetime.now(tz=JST) - file_modified_at).total_seconds() < cls.RECORDING_COMPLETE_SECONDS:
             raise RecordedFileMetadataNotStableError(f'Recorded file changed before metadata refresh: {file_path}')
 
         # バックエンドまたはファイル監視が録画中と認識している場合は、古い mtime だけを根拠に完成品とみなさない。
-        active_recording_file_paths = await self.__getActiveRecordingFilePaths()
+        scanner = cls()
+        active_recording_file_paths = await scanner.__getActiveRecordingFilePaths()
         if (
             IsActiveRecordingFilePath(str(file_path), active_recording_file_paths.paths) is True or
-            file_path in self._recording_files
+            file_path in scanner._recording_files
         ):
             raise RecordedFileMetadataNotStableError(f'Recorded file is active before metadata refresh: {file_path}')
 
@@ -1077,7 +1081,7 @@ class RecordedScanTask:
             f'{file_path}: File metadata changed outside HonomiTV. '
             f'Refreshing recorded video metadata before playback.'
         )
-        await self.processRecordedFile(
+        await scanner.processRecordedFile(
             file_path = file_path,
             force_update = True,
             files_only = True,

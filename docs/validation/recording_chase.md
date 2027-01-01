@@ -10,11 +10,13 @@
 - Allow one early-cover job per recording. Retry transient extraction failures automatically; retain a successful cover until final recording analysis replaces it. Publish complete images atomically.
 - Completion, source replacement, and hash changes must prevent stale early-cover jobs from overwriting the final cover. Completed-file analysis continues to produce the final cover and seek thumbnails.
 - Async duration/image updates preserve card geometry and focus. Existing playback position is retained during metadata refresh.
+- Recording discovery, metadata writes, thumbnail and CM scheduling, and manual scans have one owner in a separate process. It has its own event loop, filesystem thread pool and SQLite connection. HTTP requests for unrelated resources must not wait for this process. Playback start/end signals must preserve preemption without waiting for worker acknowledgement.
 
 ## Validation
 
 - Exercise increasing and stalled media progress, initial metadata fallback, completed recordings, and relevant list/detail responses.
 - Exercise the five-minute threshold with lead-in, incomplete tails, bounded extraction, retries, duplicate scheduling, and completion/publication races.
+- Suspend the recording worker during a request and check that the application document and a database-backed listing still respond. Check that operations requiring the worker finish after it resumes.
 - Run server lint/type checking and relevant regression tests; run client lint/type checking if client code changes.
 - Request affected endpoints on the existing user-managed application when available, and verify growing-file playback/cover behavior with an available recording. Do not start or restart the API without authorization. Report unavailable real-file or browser evidence separately from automated checks.
 
