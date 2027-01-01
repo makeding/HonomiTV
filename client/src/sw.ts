@@ -16,11 +16,7 @@ if (import.meta.env.MODE === 'honolink') {
 
 // 初回インストール時も、ログイン後のページを再読み込みせず直結に切り替えられるようにする。
 self.addEventListener('activate', event => {
-    event.waitUntil((async () => {
-        const previous = import.meta.env.MODE === 'honolink' ? await self.clients.matchAll({type: 'window'}) : [];
-        await self.clients.claim();
-        for (const client of previous) void client.navigate(client.url);
-    })());
+    event.waitUntil(self.clients.claim());
 });
 
 // generateSW が生成していた更新メッセージを維持し、5秒後の更新処理で待機中の Service Worker を有効化する
