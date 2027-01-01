@@ -83,23 +83,24 @@ async def HonoLinkUpgradeAPI(
             raise ValueError('key_size')
     except ValueError as ex:
         raise HTTPException(status_code=422, detail='Invalid device key') from ex
+    # ログイン後にプラグインを導入した端末も、現在のログインに限り直接連携できる。
     owner = TokenHash(token)
-    login = await LoginSession.get(user_id=user.id, token_hash=owner)
-    if not login.honolink_capable and body.application_id != 'honomitv-web':
-        raise HTTPException(status_code=403, detail='HONOLINK_CAPABILITY_REQUIRED')
-    if login.honolink_binding:
-        raise HTTPException(status_code=409, detail='Already linked')
-    RequireEnabled()
-    if any(host.owner == owner and host.invitation is not None and host.status.state != 'failed'
-           for host in HonoLink.ATTEMPTS.values()):
-        raise HTTPException(status_code=409, detail='Upgrade already in progress')
-    host = HonoLink.Host(request.app, user.id, owner, login)
-    if body.application_id == 'honomitv-web':
-        host.applet = 'honomitv-web-honomitv'
-    host.peer = body.public_key
-    host.invitation = asyncio.get_running_loop().create_future()
-    HonoLink.ATTEMPTS[host.status.id] = host
-    host.task = asyncio.create_task(host.run())
+    async with HonoLink.SETTINGS_LOCK:
+        RequireEnabled()
+        login = await LoginSession.get(user_id=user.id, token_hash=owner)
+        # 連携の確定と再試行を直列化し、このログインで待機中の招待だけを取り替える。
+        for pending in list(HonoLink.ATTEMPTS.values()):
+            if pending.owner == owner and pending.invitation is not None:
+                HonoLink.ATTEMPTS.pop(pending.status.id)
+                await pending.stop(False)
+
+        host = HonoLink.Host(request.app, user.id, owner, login)
+        if body.application_id == 'honomitv-web':
+            host.applet = 'honomitv-web-honomitv'
+        host.peer = body.public_key
+        host.invitation = asyncio.get_running_loop().create_future()
+        HonoLink.ATTEMPTS[host.status.id] = host
+        host.task = asyncio.create_task(host.run())
     try:
         pin = await asyncio.shield(host.invitation)
     except ConnectionError as ex:

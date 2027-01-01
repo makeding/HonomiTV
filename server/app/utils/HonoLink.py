@@ -89,7 +89,7 @@ def PeerClient(pc: RTCPeerConnection) -> tuple[str, int] | None:
 class Host:
     """1 ログインの認証、確認画面と WebRTC 接続の寿命を所有する。"""
 
-    def __init__(self, app: ASGIApp, user_id: int, owner: str, login: LoginSession | None):
+    def __init__(self, app: ASGIApp, user_id: int, owner: str, login: LoginSession | None, *, restore: bool = False):
         self.app = app
         self.user_id = user_id
         self.owner = owner
@@ -105,7 +105,9 @@ class Host:
         self.binding = ''
         self.peer = ''
         self.applet = 'honomitv-honorebi'
-        if login is not None and login.honolink_binding:
+        # 再連携では新しい鍵で招待し、起動時の復元だけで保存済みの鍵を読み込む。
+        if restore:
+            assert login is not None and login.honolink_binding
             record = json.loads(BINDING_CIPHER.decrypt(login.honolink_binding.encode()))
             if record.get('key_alg') != KEY_ALG or record.get('peer_alg') != KEY_ALG:
                 raise ValueError('unsupported_key_alg')
@@ -206,10 +208,15 @@ class Host:
             if bound['connection_id'] != cid:
                 raise ValueError('binding')
             self.binding = bound['session']
-            await self.saveBinding(self.login)
+            async with SETTINGS_LOCK:
+                previous = ONLINE.get(self.login.id)
+                await self.saveBinding(self.login)
+                self.invitation = None
+                ATTEMPTS.pop(self.status.id, None)
+            if previous is not None:
+                await previous.stop(True)
             await SendSignal('enabled')
             await self.receive('sent')
-            self.invitation = None
             self.status.state = 'connected'
             # 宅内での通信は従来の経路を保ち、外出先からの探索を待ち受ける。
             return
@@ -368,9 +375,13 @@ class Host:
             'applet': self.applet,
         })
         encrypted = BINDING_CIPHER.encrypt(record.encode()).decode()
+        # 招待後に解除・更新された連携を上書きせず、鍵確認済みの対応状況も同時に記録する。
         if not enabled or not await LoginSession.filter(
-            id=login.id, revoked=False, expires_at__gt=datetime.now(JST), honolink_binding=None,
-        ).update(honolink_binding=encrypted):
+            id=login.id, revoked=False, expires_at__gt=datetime.now(JST), honolink_binding=login.honolink_binding,
+        ).update(
+            honolink_binding=encrypted,
+            honolink_capable=login.honolink_capable or self.applet == 'honomitv-honorebi',
+        ):
             raise ValueError('revoked')
         ONLINE[login.id] = self
         EndAtExpiry(self, login)
@@ -387,7 +398,6 @@ class Host:
                                 waiting = await self.receive('waiting')
                                 self.invitation.set_result(waiting['pin'])
                                 await self.negotiate(await self.receive('matched'), True)
-                                ATTEMPTS.pop(self.status.id, None)
                             continue
                         elif pin is not None:
                             async with asyncio.timeout(300):
@@ -477,7 +487,7 @@ async def RestoreBindings(app: ASGIApp) -> None:
         return
     for login in await LoginSession.filter(revoked=False, expires_at__gt=datetime.now(JST), honolink_binding__not_isnull=True):
         try:
-            host = Host(app, login.user_id, '', login)
+            host = Host(app, login.user_id, '', login, restore=True)
         except ValueError:
             logging.warning(f'[HonoLink] Skipping incompatible binding for login session {login.id}.')
             continue
