@@ -588,12 +588,14 @@ class HonoLinkSettingsUpdate(HonoLinkSettings):
 
 
 class HonoLinkUpgrade(BaseModel):
-    public_key: Annotated[str, Field(pattern='^[A-Za-z0-9_-]{43}$')]
+    key_alg: Literal['ml-dsa-65'] = 'ml-dsa-65'
+    public_key: Annotated[str, Field(pattern='^[A-Za-z0-9_-]{2603}$')]
     application_id: Literal['honorebi', 'honomitv-web'] = 'honorebi'
 
 
 class HonoLinkInvitation(BaseModel):
     pin: str
+    key_alg: Literal['ml-dsa-65'] = 'ml-dsa-65'
     public_key: str
 
 

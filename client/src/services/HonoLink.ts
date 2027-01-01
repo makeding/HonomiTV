@@ -1,3 +1,5 @@
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import { openDB } from 'idb';
 
 import APIClient from '@/services/APIClient';
@@ -5,17 +7,47 @@ import Utils from '@/utils';
 
 const applet = 'honomitv-web-honomitv';
 const application = 'honomitv-web';
+const keyAlg = 'ml-dsa-65';
+const e2eSuite = 'ml-dsa-65+x25519-ml-kem-768';
+const mlDsa65PublicKeySize = 1952;
+const mlKem768CiphertextSize = 1088;
 const encoder = new TextEncoder();
 const bytes = (s: string) => encoder.encode(s);
-const join = (...parts: Uint8Array[]) => new Uint8Array(parts.flatMap(part => Array.from(part)));
-const encode = (data: Uint8Array) => btoa(String.fromCharCode(...data)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+const join = (...parts: Uint8Array[]) => {
+    const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+        out.set(part, offset);
+        offset += part.length;
+    }
+    return out;
+};
+const encode = (data: Uint8Array) => {
+    let raw = '';
+    for (let i = 0; i < data.length; i++) raw += String.fromCharCode(data[i]);
+    return btoa(raw).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+};
 const decode = (s: string) => Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
 const hex = (data: Uint8Array) => Array.from(data, b => b.toString(16).padStart(2, '0')).join('');
 const subtle = crypto.subtle;
-const hash = async (data: BufferSource) => new Uint8Array(await subtle.digest('SHA-256', data));
+const hash = async (data: Uint8Array) => new Uint8Array(await subtle.digest('SHA-256', data as BufferSource));
+const withU16 = (data: Uint8Array) => join(new Uint8Array([(data.length >>> 8) & 0xff, data.length & 0xff]), data);
+const splitU16 = (data: Uint8Array): [Uint8Array, Uint8Array] => {
+    check(data.length >= 2);
+    const length = (data[0] << 8) | data[1];
+    check(data.length >= 2 + length);
+    return [data.slice(2, 2 + length), data.slice(2 + length)];
+};
+
+interface DeviceKeyPair {
+    publicKey: Uint8Array;
+    secretKey: Uint8Array;
+}
 
 interface Binding {
-    keys: CryptoKeyPair;
+    keyAlg: string;
+    peerAlg: string;
+    keys: DeviceKeyPair;
     peer: string;
     session: string;
 }
@@ -53,9 +85,10 @@ interface Pairing {
 }
 
 async function connect(token: string, binding: Binding, invitation?: string, pairing?: Pairing) {
+    check(binding.keyAlg === keyAlg && (!!pairing || binding.peerAlg === keyAlg));
     const {keys, session} = binding;
-    const local = encode(new Uint8Array(await subtle.exportKey('raw', keys.publicKey)));
-    const sign = async (data: BufferSource) => new Uint8Array(await subtle.sign('Ed25519', keys.privateKey, data));
+    const local = encode(keys.publicKey);
+    const sign = (data: Uint8Array) => ml_dsa65.sign(data, keys.secretKey);
     const ws = new WebSocket(import.meta.env.VITE_HONOLINK_URL ?? 'wss://hono.fleth.link/v1/pair');
     const receive = inbox(ws);
     const send = (type: string, fields: object) => ws.send(JSON.stringify({type, request_id: crypto.randomUUID(), ...fields}));
@@ -63,8 +96,8 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
     let pc: RTCPeerConnection | undefined;
     try {
         const challenge = await receive('challenge');
-        const proof = ['HonoLink/v1/device', applet, application, local, challenge.nonce].join('\n');
-        send('auth', {application_id: application, applet_id: applet, public_key: local, signature: encode(await sign(bytes(proof)))});
+        const proof = ['HonoLink/v1/device', keyAlg, applet, application, local, challenge.nonce].join('\n');
+        send('auth', {application_id: application, applet_id: applet, key_alg: keyAlg, public_key: local, signature: encode(sign(bytes(proof)))});
         await receive('ready');
         if (pairing) {
             send('register', {});
@@ -72,32 +105,44 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
         } else if (invitation) send('claim', {pin: invitation});
         else send('discover', {session});
         const match = await receive(invitation || pairing ? 'matched' : 'found');
-        if (pairing) binding.peer = match.public_key;
+        check(match.key_alg === keyAlg);
+        if (pairing) {
+            binding.peer = match.public_key;
+            binding.peerAlg = match.key_alg;
+        }
         const peer = binding.peer;
-        const host = await subtle.importKey('raw', decode(peer), 'Ed25519', false, ['verify']);
+        const host = decode(peer);
         const cid = match.connection_id;
-        check(match.public_key === peer && /^[A-Za-z0-9_-]{1,128}$/.test(cid));
+        check(match.public_key === peer && host.length === mlDsa65PublicKeySize && encode(host) === peer && /^[A-Za-z0-9_-]{1,128}$/.test(cid));
         const read = async (type: string) => {
             const frame = await receive(type);
             check(frame.connection_id === cid);
             return frame;
         };
 
-        // HonoLink/e2e/1: 宅内で交換した端末鍵で一時鍵と接続先を検証する。
-        const prefix = bytes(['HonoLink/e2e/1', applet, application, 'honomitv', invitation || pairing ? 'pair' : 'resume', cid, local, peer, ''].join('\n'));
+        // HonoLink/e2e/1 (ml-dsa-65+x25519-ml-kem-768): 端末鍵で一時 X25519 + ML-KEM-768 鍵交換を認証する。
+        const suiteBytes = bytes(e2eSuite);
+        const prefix = bytes(['HonoLink/e2e/1', e2eSuite, applet, application, 'honomitv', invitation || pairing ? 'pair' : 'resume', cid, local, peer, ''].join('\n'));
         const ephemeral = await subtle.generateKey('X25519', false, ['deriveBits']) as CryptoKeyPair;
         const tv = new Uint8Array(await subtle.exportKey('raw', ephemeral.publicKey));
+        const kem = ml_kem768.keygen();
+        const ek = kem.publicKey;
         const commitment = await hash(join(prefix, tv));
-        send('handshake', {connection_id: cid, data: encode(commitment)});
+        send('handshake', {connection_id: cid, data: encode(join(new Uint8Array([suiteBytes.length]), suiteBytes, commitment, withU16(ek)))});
         const reply = decode((await read('handshake')).data);
-        const remote = reply.slice(0, 32);
-        check(await subtle.verify('Ed25519', host, reply.slice(32), join(prefix, bytes('host'), commitment, remote)));
-        const signature = await sign(join(prefix, bytes('tv'), commitment, remote, tv));
-        send('handshake', {connection_id: cid, data: encode(join(tv, signature))});
-        const context = await hash(join(prefix, commitment, remote, tv));
-        const publicKey = await subtle.importKey('raw', remote, 'X25519', false, []);
-        const shared = await subtle.deriveBits({name: 'X25519', public: publicKey}, ephemeral.privateKey, 256);
-        const key = await subtle.importKey('raw', shared, 'HKDF', false, ['deriveBits']);
+        const [hostEph, sigHost] = splitU16(reply);
+        check(hostEph.length === 32 + mlKem768CiphertextSize);
+        check(ml_dsa65.verify(sigHost, join(prefix, bytes('host'), commitment, ek, hostEph), host));
+        const remoteX = hostEph.slice(0, 32);
+        const ssKem = ml_kem768.decapsulate(hostEph.slice(32), kem.secretKey);
+        const transcript = join(commitment, ek, hostEph, tv);
+        const signature = sign(join(prefix, bytes('tv'), transcript));
+        send('handshake', {connection_id: cid, data: encode(join(withU16(tv), signature))});
+        const context = await hash(join(prefix, transcript));
+        const publicKey = await subtle.importKey('raw', remoteX, 'X25519', false, []);
+        const ssX = new Uint8Array(await subtle.deriveBits({name: 'X25519', public: publicKey}, ephemeral.privateKey, 256));
+        const ikm = join(ssKem, ssX);
+        const key = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
         const material = await subtle.deriveBits({
             name: 'HKDF', hash: 'SHA-256', salt: context, info: bytes('HonoLink/e2e/1/keys'),
         }, key, 552);
@@ -156,9 +201,9 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
         }
         const offer = pc.localDescription!.sdp;
         const header = 'HonoLink/e2e/1/sdp\n' + hex(context) + '\n';
-        await signal({type: 'offer', sdp: offer, signature: encode(await sign(bytes(header + 'offer\n' + offer)))});
+        await signal({type: 'offer', sdp: offer, signature: encode(sign(bytes(header + 'offer\n' + offer)))});
         const answer = await next('answer');
-        check(await subtle.verify('Ed25519', host, decode(answer.signature), bytes(header + 'answer\n' + answer.sdp)));
+        check(ml_dsa65.verify(decode(answer.signature), bytes(header + 'answer\n' + answer.sdp), host));
         await pc.setRemoteDescription({type: 'answer', sdp: answer.sdp});
         await opened;
         control.send(JSON.stringify({type: 'hello', device_name: 'HonomiTV Web', capabilities: ['honolink']}));
@@ -194,23 +239,24 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
 }
 
 export async function pairHonoLink(pairing: Pairing) {
-    const keys = await subtle.generateKey('Ed25519', false, ['sign', 'verify']) as CryptoKeyPair;
-    await connect('', {keys, peer: '', session: ''}, undefined, pairing);
+    const keys = ml_dsa65.keygen();
+    await connect('', {keyAlg, peerAlg: keyAlg, keys, peer: '', session: ''}, undefined, pairing);
 }
 
 export async function allowHonoLink() {
     const token = Utils.getAccessToken();
     // 宅内での連携は通常の HTTP と WebSocket で完了し、初回表示中も許可できる。
     check(token !== null && !!navigator.serviceWorker);
-    const keys = await subtle.generateKey('Ed25519', false, ['sign', 'verify']) as CryptoKeyPair;
-    const response = await APIClient.post<{public_key: string; pin: string}>('/users/me/honolink-upgrade', {
-        application_id: application, public_key: encode(new Uint8Array(await subtle.exportKey('raw', keys.publicKey))),
+    const keys = ml_dsa65.keygen();
+    const response = await APIClient.post<{public_key: string; key_alg?: string; pin: string}>('/users/me/honolink-upgrade', {
+        application_id: application, key_alg: keyAlg, public_key: encode(keys.publicKey),
     });
     if (response.type === 'error') {
         APIClient.showGenericError(response, 'HonoLink を許可できませんでした。');
         return;
     }
-    await connect(token, {keys, peer: response.data.public_key, session: ''}, response.data.pin);
+    check((response.data.key_alg ?? keyAlg) === keyAlg);
+    await connect(token, {keyAlg, peerAlg: keyAlg, keys, peer: response.data.public_key, session: ''}, response.data.pin);
 }
 
 let active: {token: string; peer: Promise<RTCPeerConnection>} | undefined;

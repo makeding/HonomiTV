@@ -21,6 +21,7 @@ dependencies = [
     "opencv-contrib-python-headless>=5.0.0.93,<6.0.0",
     "pillow>=11.3.0",
     "ping3>=4.0.8",
+    "pqcrypto>=1.0.0",
     "psutil>=6.0.0",
     "puremagic>=1.28",
     "pwdlib[bcrypt]>=0.3.1",

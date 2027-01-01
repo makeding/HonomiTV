@@ -23,11 +23,9 @@ from aiortc import (
 from aiortc.exceptions import InvalidStateError
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey,
-    Ed25519PublicKey,
-)
 from fastapi import HTTPException
+from pqcrypto import InvalidSignatureError
+from pqcrypto.sign import ml_dsa_65  # type: ignore[attr-defined]
 from starlette.types import ASGIApp
 
 from app import logging, schemas
@@ -39,11 +37,13 @@ from app.utils.HonoLinkTransport import HonoLinkStream
 from app.utils.LoginSessions import TokenHash
 
 
+KEY_ALG = 'ml-dsa-65'
+PUBLIC_KEY_SIZE = ml_dsa_65.PUBLIC_KEY_SIZE
 SIGNAL_URL = 'wss://hono.fleth.link/v1/pair'
 ALTERNATE_URL = 'wss://honolink-api.huggy.moe/v1/pair'
 ICE_SERVERS = [RTCIceServer('stun:stun.cloudflare.com:3478')]
 BINDING_CIPHER = Fernet(base64.urlsafe_b64encode(hashlib.sha256(f'honolink:{JWT_SECRET_KEY}'.encode()).digest()))
-NETWORK_ERRORS = (aiohttp.ClientError, OSError, TimeoutError, InvalidStateError, InvalidSignature, InvalidTag, ValueError, KeyError, HTTPException)
+NETWORK_ERRORS = (aiohttp.ClientError, OSError, TimeoutError, InvalidStateError, InvalidSignature, InvalidSignatureError, InvalidTag, ValueError, KeyError, HTTPException)
 ATTEMPTS: dict[str, 'Host'] = {}
 ONLINE: dict[int, 'Host'] = {}
 ENABLED_FILE = anyio.Path(DATA_DIR / f'honolink{TEST_SUFFIX}.enabled')
@@ -107,13 +107,18 @@ class Host:
         self.applet = 'honomitv-honorebi'
         if login is not None and login.honolink_binding:
             record = json.loads(BINDING_CIPHER.decrypt(login.honolink_binding.encode()))
-            self.key = Ed25519PrivateKey.from_private_bytes(Decode(record['key']))
+            if record.get('key_alg') != KEY_ALG or record.get('peer_alg') != KEY_ALG:
+                raise ValueError('unsupported_key_alg')
+            self.key = Decode(record['key'])
+            self.public_bytes = Decode(record['public'])
+            if len(self.key) != ml_dsa_65.SECRET_KEY_SIZE or len(self.public_bytes) != ml_dsa_65.PUBLIC_KEY_SIZE:
+                raise ValueError('invalid_key')
             self.peer = record['peer']
             self.binding = record['session']
             self.applet = record.get('applet', 'honomitv-honorebi')
         else:
-            self.key = Ed25519PrivateKey.generate()
-        self.public = Encode(self.key.public_key().public_bytes_raw())
+            self.public_bytes, self.key = ml_dsa_65.keygen()
+        self.public = Encode(self.public_bytes)
 
     async def send(self, action: str, **fields: Any) -> None:
         assert self.ws is not None
@@ -147,10 +152,10 @@ class Host:
             async with asyncio.timeout(8):
                 self.ws = await client.ws_connect(ALTERNATE_URL, heartbeat=25, max_msg_size=65536)
         challenge = await self.receive('challenge')
-        message = f"HonoLink/v1/device\n{self.applet}\nhonomitv\n{self.public}\n{challenge['nonce']}"
+        message = f"HonoLink/v1/device\n{KEY_ALG}\n{self.applet}\nhonomitv\n{self.public}\n{challenge['nonce']}"
         await self.send(
-            'auth', application_id='honomitv', applet_id=self.applet,
-            public_key=self.public, signature=Encode(self.key.sign(message.encode())),
+            'auth', application_id='honomitv', applet_id=self.applet, key_alg=KEY_ALG,
+            public_key=self.public, signature=Encode(ml_dsa_65.sign(self.key, message.encode())),
         )
         await self.receive('ready')
 
@@ -159,9 +164,11 @@ class Host:
 
         cid = match['connection_id']
         peer = match['public_key']
-        if not isinstance(cid, str) or (self.peer and self.peer != peer):
+        if not isinstance(cid, str) or match.get('key_alg') != KEY_ALG or (self.peer and self.peer != peer):
             raise ValueError('peer')
-        peer_key = Ed25519PublicKey.from_public_bytes(Decode(peer))
+        peer_key = Decode(peer)
+        if len(peer_key) != ml_dsa_65.PUBLIC_KEY_SIZE:
+            raise ValueError('peer')
 
         async def ReceiveHandshake() -> bytes:
             frame = await self.receive('handshake')
@@ -267,13 +274,13 @@ class Host:
             offer = signal['sdp']
             if not isinstance(offer, str):
                 raise ValueError('offer')
-            peer_key.verify(Decode(signal['signature']), (prefix + 'offer\n' + offer).encode())
+            ml_dsa_65.verify(peer_key, (prefix + 'offer\n' + offer).encode(), Decode(signal['signature']))
             await pc.setRemoteDescription(RTCSessionDescription(sdp=offer, type='offer'))
             await pc.setLocalDescription(await pc.createAnswer())
             local = pc.localDescription
             assert local is not None
             answer = local.sdp
-            signature = self.key.sign((prefix + 'answer\n' + answer).encode())
+            signature = ml_dsa_65.sign(self.key, (prefix + 'answer\n' + answer).encode())
             await SendSignal('answer', sdp=answer, signature=Encode(signature))
             # 接続前に相手が ICE を打ち切った場合、次の探索を 45 秒の期限まで塞がない。
             # 開通後はシグナリングの切断を既存の直結へ伝播させない。
@@ -351,7 +358,15 @@ class Host:
             await previous.close()
 
     async def saveBinding(self, login: LoginSession) -> None:
-        record = json.dumps({'session': self.binding, 'peer': self.peer, 'key': Encode(self.key.private_bytes_raw()), 'applet': self.applet})
+        record = json.dumps({
+            'session': self.binding,
+            'peer': self.peer,
+            'peer_alg': KEY_ALG,
+            'key_alg': KEY_ALG,
+            'public': self.public,
+            'key': Encode(self.key),
+            'applet': self.applet,
+        })
         encrypted = BINDING_CIPHER.encrypt(record.encode()).decode()
         if not enabled or not await LoginSession.filter(
             id=login.id, revoked=False, expires_at__gt=datetime.now(JST), honolink_binding=None,
@@ -461,7 +476,11 @@ async def RestoreBindings(app: ASGIApp) -> None:
     if not enabled:
         return
     for login in await LoginSession.filter(revoked=False, expires_at__gt=datetime.now(JST), honolink_binding__not_isnull=True):
-        host = Host(app, login.user_id, '', login)
+        try:
+            host = Host(app, login.user_id, '', login)
+        except ValueError:
+            logging.warning(f'[HonoLink] Skipping incompatible binding for login session {login.id}.')
+            continue
         ONLINE[login.id] = host
         host.task = asyncio.create_task(host.run())
         EndAtExpiry(host, login)

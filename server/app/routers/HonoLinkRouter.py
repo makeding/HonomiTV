@@ -78,7 +78,9 @@ async def HonoLinkUpgradeAPI(
     if not HasLanAccess(request):
         raise HTTPException(status_code=403, detail='HONOLINK_LAN_REQUIRED')
     try:
-        HonoLink.Decode(body.public_key)
+        raw_key = HonoLink.Decode(body.public_key)
+        if len(raw_key) != HonoLink.PUBLIC_KEY_SIZE:
+            raise ValueError('key_size')
     except ValueError as ex:
         raise HTTPException(status_code=422, detail='Invalid device key') from ex
     owner = TokenHash(token)
@@ -103,7 +105,7 @@ async def HonoLinkUpgradeAPI(
     except ConnectionError as ex:
         raise HTTPException(status_code=503, detail='HonoLink unavailable') from ex
     response.headers['Cache-Control'] = 'no-store'
-    return schemas.HonoLinkInvitation(pin=pin, public_key=host.public)
+    return schemas.HonoLinkInvitation(pin=pin, key_alg=HonoLink.KEY_ALG, public_key=host.public)
 
 
 @router.post('/honolink', status_code=201)

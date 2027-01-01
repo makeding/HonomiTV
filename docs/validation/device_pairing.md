@@ -2,7 +2,9 @@
 
 ## HonoLink (explicit remote access)
 
-Both sites serve the same client build. Serve `/honolink.json` as
+For a dedicated static archive, run `yarn vite build --mode honolink` in
+`client/`. Both the page and service worker then enforce standalone mode
+without consulting runtime configuration. For a shared build, serve `/honolink.json` as
 `{"standalone":true}` on the static-only origin before PWA installation.
 The bundled value is false. In standalone mode the service worker routes
 API requests exclusively to the paired host; initial login requires the
