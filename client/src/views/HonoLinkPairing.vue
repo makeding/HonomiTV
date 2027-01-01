@@ -8,16 +8,16 @@
                     <v-btn class="mt-5" color="secondary" block @click="cancel">再読み込み</v-btn>
                 </template>
                 <template v-else-if="connected && failed">
-                    <p>自宅のサーバーに接続できませんでした。通信環境を確認して再接続してください。</p>
-                    <v-btn class="mt-5" color="secondary" block @click="resume">再接続</v-btn>
+                    <p role="alert">{{failed}}</p>
+                    <v-btn class="mt-5" color="secondary" block :loading="waiting" @click="resume">再接続</v-btn>
                 </template>
                 <template v-else-if="connected">
                     <p>{{ready ? '自宅のサーバーに接続しています...' : '視聴に必要なファイルを準備しています...'}}</p>
                     <v-progress-linear class="mt-5" color="primary" indeterminate />
                 </template>
                 <template v-else-if="failed">
-                    <p>接続できませんでした。自宅のサーバーと通信環境を確認してください。</p>
-                    <v-btn class="mt-5" color="secondary" block @click="start">再試行</v-btn>
+                    <p role="alert">{{failed}}</p>
+                    <v-btn class="mt-5" color="secondary" block @click="start">{{needsPairing ? '連携し直す' : '再試行'}}</v-btn>
                 </template>
                 <template v-else-if="verification">
                     <p class="text-break">{{host}} に表示された確認番号と一致することを確認し、自宅の HonomiTV で「許可」を押してください。</p>
@@ -42,7 +42,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue';
 
-import { pairHonoLink } from '@/services/HonoLink';
+import { connectionError, pairHonoLink } from '@/services/HonoLink';
 
 const props = defineProps<{signedIn: boolean}>();
 const emit = defineEmits<{connected: []}>();
@@ -53,7 +53,8 @@ const pin = ref('');
 const host = ref('');
 const verification = ref('');
 const waiting = ref(false);
-const failed = ref(false);
+const failed = ref('');
+const needsPairing = ref(false);
 
 // 連携と並行してプリキャッシュを進め、両方が完了してから視聴画面に移る。
 onMounted(async () => {
@@ -75,12 +76,17 @@ onMounted(async () => {
 
 // API のタイムアウトを開始する前に、共有先のタブでログインの確認まで完了する。
 function resume() {
-    failed.value = false;
+    waiting.value = true;
     const {port1, port2} = new MessageChannel();
     port1.onmessage = ({data}) => {
         port1.close();
+        waiting.value = false;
         if (data === 'ready') emit('connected');
-        else failed.value = true;
+        else {
+            needsPairing.value = data.needsPairing === true;
+            if (needsPairing.value) connected.value = false;
+            failed.value = data.error ?? '接続を管理しているタブが閉じられました。再接続してください。';
+        }
     };
     navigator.serviceWorker.controller!.postMessage({type: 'honolink-ready'}, [port2]);
 }
@@ -96,7 +102,7 @@ function cancel() {
 }
 
 async function start() {
-    failed.value = false;
+    failed.value = '';
     waiting.value = true;
     pin.value = '';
     verification.value = '';
@@ -110,8 +116,8 @@ async function start() {
             },
         });
         connected.value = true;
-    } catch {
-        failed.value = true;
+    } catch (error) {
+        failed.value = connectionError(error);
         waiting.value = false;
     }
 }

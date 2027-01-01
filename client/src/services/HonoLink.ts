@@ -72,9 +72,19 @@ function inbox(socket: WebSocket | RTCDataChannel) {
     const reader = stream.getReader();
     return async (type: string) => {
         while (true) {
-            const frame = JSON.parse((await reader.read()).value!);
+            const received = await reader.read().catch(error => {
+                console.error(`[HonoLink] Disconnected while waiting for ${type}.`, error);
+                throw error;
+            });
+            const frame = JSON.parse(received.value!);
             if (frame.type === type) return frame;
-            if (frame.type === 'error' && frame.code === 'offline') throw new Error('offline');
+            if (frame.type === 'error') {
+                console.error(`[HonoLink] Signaling rejected while waiting for ${type}:`, frame.code);
+                if (frame.code === 'offline') throw new Error('offline');
+                if (frame.code === 'busy') throw new Error('busy');
+                if (frame.code === 'unavailable' && type === 'found') throw new Error('binding_unavailable');
+                throw new Error('signal_rejected');
+            }
             check(['pending', 'sent', 'closed'].includes(frame.type));
         }
     };
@@ -112,7 +122,6 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
     const {socket: ws, receive} = openedSocket;
     const send = (type: string, fields: object) => ws.send(JSON.stringify({type, request_id: crypto.randomUUID(), ...fields}));
     let pc: RTCPeerConnection | undefined;
-    let iceTimer: number | undefined;
     const timeout = window.setTimeout(() => {
         ws.close();
         pc?.close();
@@ -209,47 +218,65 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
         pc = new RTCPeerConnection({iceServers: import.meta.env.VITE_HONOLINK_URL ? [] : [{urls: 'stun:stun.cloudflare.com:3478'}]});
         const control = pc.createDataChannel('control');
         const direct = inbox(control);
-        const opened = new Promise<boolean>(resolve => {
-            control.onopen = () => resolve(true);
-            control.onerror = () => resolve(false);
-            ws.addEventListener('close', () => resolve(false));
-            pc!.onconnectionstatechange = () => {
-                if (['failed', 'closed'].includes(pc!.connectionState)) resolve(false);
-            };
-        });
         await pc.setLocalDescription(await pc.createOffer());
+        // 一部のネットワークインターフェイスで STUN が応答しなくても、家庭側の
+        // 45 秒の期限内に Answer と接続確認まで進めるよう、収集済みの候補で Offer を確定する。
         if (pc.iceGatheringState !== 'complete') {
-            await new Promise<void>((resolve, reject) => {
-                ws.addEventListener('close', () => reject(new Error('HonoLink disconnected')), {once: true});
-                pc!.onicegatheringstatechange = () => {
-                    if (pc!.iceGatheringState === 'complete') resolve();
+            const peerConnection = pc;
+            await new Promise<void>(resolve => {
+                const finish = () => {
+                    clearTimeout(timer);
+                    peerConnection.onicegatheringstatechange = null;
+                    ws.removeEventListener('close', finish);
+                    resolve();
+                };
+                const timer = window.setTimeout(finish, 5000);
+                ws.addEventListener('close', finish);
+                peerConnection.onicegatheringstatechange = () => {
+                    if (peerConnection.iceGatheringState === 'complete') finish();
                 };
             });
         }
+        if (ws.readyState !== WebSocket.OPEN) throw new Error('HonoLink disconnected');
         const offer = pc.localDescription!.sdp;
+        if (!offer.includes('a=candidate:')) throw new Error('ice_failed');
         const header = 'HonoLink/e2e/1/sdp\n' + hex(context) + '\n';
         await signal({type: 'offer', sdp: offer, signature: encode(sign(bytes(header + 'offer\n' + offer)))});
         const answer = await next('answer');
         check(ml_dsa65.verify(decode(answer.signature), bytes(header + 'answer\n' + answer.sdp), host));
         await pc.setRemoteDescription({type: 'answer', sdp: answer.sdp});
         // 自動再接続の先頭 2 回は候補の疎通を短時間で判定し、次は通常の期限まで待つ。
-        if (fastProbe) iceTimer = window.setTimeout(() => pc?.close(), 5000);
-        if (!await opened) throw new Error('ice_failed');
-        clearTimeout(iceTimer);
+        if (control.readyState !== 'open') {
+            await new Promise<void>((resolve, reject) => {
+                const fail = () => {
+                    clearTimeout(timer);
+                    reject(new Error('ice_failed'));
+                };
+                const timer = window.setTimeout(fail, fastProbe ? 5000 : 45000);
+                control.onerror = fail;
+                ws.addEventListener('close', fail, {once: true});
+                control.onopen = () => {
+                    clearTimeout(timer);
+                    ws.removeEventListener('close', fail);
+                    resolve();
+                };
+            });
+        }
         control.send(JSON.stringify({type: 'hello', device_name: 'HonomiTV Web', capabilities: ['honolink']}));
         const login = await direct('host');
         if (pairing) {
-            check(login.proof === '' && !Utils.getAccessToken());
+            check(login.proof === '' && (Utils.getAccessToken() ?? '') === token);
             send('confirm', {connection_id: cid});
             control.send(JSON.stringify({type: 'approved'}));
             await direct('approved');
             binding.session = (await read('bound')).session;
             const issued = await direct('connected');
-            check(typeof issued.token === 'string' && !!issued.token && !Utils.getAccessToken());
+            check(typeof issued.token === 'string' && !!issued.token && (Utils.getAccessToken() ?? '') === token);
             await (await database()).put('bindings', binding, hex(await hash(bytes(issued.token))));
             Utils.saveAccessToken(issued.token);
-            pc.close();
-            return;
+            // 初回認証を完了した接続でそのまま視聴を開始する。
+            control.addEventListener('close', () => pc!.close());
+            return pc;
         }
         const digest = await hash(bytes(token.slice(0, token.lastIndexOf('.'))));
         const mac = await subtle.importKey('raw', digest, {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
@@ -264,14 +291,16 @@ async function connect(token: string, binding: Binding, invitation?: string, pai
         throw error;
     } finally {
         clearTimeout(timeout);
-        clearTimeout(iceTimer);
         ws.close();
     }
 }
 
 export async function pairHonoLink(pairing: Pairing) {
     const keys = ml_dsa65.keygen();
-    await connect('', {keyAlg, peerAlg: keyAlg, keys, peer: '', session: ''}, undefined, pairing);
+    const pc = await connect(Utils.getAccessToken() ?? '', {keyAlg, peerAlg: keyAlg, keys, peer: '', session: ''}, undefined, pairing);
+    const token = Utils.getAccessToken();
+    check(!!pc && !!token);
+    await acquire(token, pc);
 }
 
 export async function allowHonoLink() {
@@ -301,7 +330,7 @@ export function usesHonoLinkTransport(): boolean {
 // 同時に届いた番組表や画像の要求は同じ接続の確立を待ち、要求ごとにチャネルを開く。
 async function resume(token: string) {
     const binding: Binding | undefined = await (await database()).get('bindings', hex(await hash(bytes(token))));
-    check(!!binding);
+    if (!binding || binding.keyAlg !== keyAlg || binding.peerAlg !== keyAlg) throw new Error('binding_incompatible');
     let ice = 0;
     let signal = 0;
     let offline = 0;
@@ -336,34 +365,34 @@ export async function forgetHonoLink() {
     await (await database()).delete('bindings', hex(await hash(bytes(token))));
 }
 
-export function listenHonoLink() {
-    let ownerToken: string | undefined;
-    // 同じログインの並列要求は再接続中も一つの Promise を共有する。
-    function acquire(token: string) {
-        if (active?.token === token) return active.peer;
-        const connection = {token, peer: resume(token)};
+let ownerToken: string | undefined;
+// 同じログインの並列要求は再接続中も一つの Promise を共有する。
+function acquire(token: string, paired?: RTCPeerConnection) {
+    if (active?.token === token) return active.peer;
+    const connection = {token, peer: paired ? Promise.resolve(paired) : resume(token)};
+    active = connection;
+    void connection.peer.then(pc => {
+        if (active !== connection) {
+            pc.close();
+            return;
+        }
         ownerToken = token;
-        active = connection;
-        void connection.peer.then(pc => {
-            if (active !== connection) {
+        const closed = new Promise<void>(resolve => {
+            pc.onconnectionstatechange = () => {
+                if (pc.connectionState !== 'failed' && pc.connectionState !== 'closed') return;
+                if (active === connection) active = undefined;
                 pc.close();
-                return;
-            }
-            const closed = new Promise<void>(resolve => {
-                pc.onconnectionstatechange = () => {
-                    if (pc.connectionState !== 'failed' && pc.connectionState !== 'closed') return;
-                    if (active === connection) active = undefined;
-                    pc.close();
-                    resolve();
-                };
-            });
-            void navigator.locks.request('honolink-peer', () => closed);
-        }, () => {
-            if (active === connection) active = undefined;
+                resolve();
+            };
         });
-        return connection.peer;
-    }
+        void navigator.locks.request('honolink-peer', () => closed);
+    }, () => {
+        if (active === connection) active = undefined;
+    });
+    return connection.peer;
+}
 
+export function listenHonoLink() {
     // 復帰時に接続が失われていれば新しい ICE 候補で再開する。
     const recover = async () => {
         const connection = active;
@@ -404,7 +433,8 @@ export function listenHonoLink() {
                 if (action === 'cancel') dc.close();
                 else if (dc.readyState === 'open') dc.send('ack');
             };
-            dc.onopen = () => {
+            const sendRequest = () => {
+                dc.onopen = null;
                 dc.send(JSON.stringify(data.meta));
                 if (data.body) dc.send(data.body);
                 dc.send('end');
@@ -417,10 +447,38 @@ export function listenHonoLink() {
                 port.postMessage('closed');
                 port.close();
             };
-        } catch {
+            if (dc.readyState === 'open') sendRequest();
+            else dc.onopen = sendRequest;
+        } catch (error) {
             channel?.close();
-            port.postMessage('closed');
+            if (data.type === 'honolink-ready') {
+                const reason = error instanceof Error ? error.message : '';
+                port.postMessage({
+                    error: connectionError(error),
+                    needsPairing: reason === 'binding_incompatible' || reason === 'binding_unavailable',
+                });
+            } else {
+                port.postMessage('closed');
+            }
             port.close();
         }
     });
+}
+
+// 画面へは端末鍵や SDP を含まない、失敗箇所を示すメッセージだけを渡す。
+export function connectionError(error: unknown): string {
+    console.error('[HonoLink] Connection failed:', error);
+    const reason = error instanceof Error ? error.message : '';
+    switch (reason) {
+        case 'offline': return '自宅のサーバーがオフラインです。サーバーと HonoLink の起動を確認してください。';
+        case 'busy': return '接続先が混み合っています。少し待ってから再試行してください。';
+        case 'binding_incompatible': return 'このブラウザの連携情報が見つからないか、以前の形式です。新しい PIN で連携し直してください。';
+        case 'binding_unavailable': return '登録した接続先を見つけられません。自宅のサーバーで連携を確認し、新しい PIN で連携し直してください。';
+        case 'signal_unreachable': return 'HonoLink の待ち合わせサーバーに接続できません。';
+        case 'signal_rejected': return 'HonoLink の待ち合わせサーバーが要求を拒否しました。';
+        case 'ice_failed': return 'WebRTC の直接接続に失敗しました。ネットワークを確認してください。';
+        case 'HonoLink disconnected': return '接続の確立中に通信が切断されました。';
+        case 'HonoLink authentication failed': return '接続先またはログインの認証に失敗しました。';
+        default: return error instanceof Error ? `接続に失敗しました。(${error.name})` : '接続に失敗しました。';
+    }
 }

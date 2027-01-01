@@ -7,6 +7,9 @@ service worker. Automatic resume retries offline discovery once after 2 s,
 signaling transport failures after 1 and 3 s, and ICE with fresh peers after
 350 ms and 1 s. Each signaling origin has an 8 s opening deadline. Initial
 pairing, login rejection and application HTTP responses are never replayed.
+The browser sends one signed offer after gathering finishes or after 5 s
+with the candidates already available. This leaves time for the host's
+answer and the control channel within the 45 s negotiation deadline.
 
 For a dedicated static archive, run `yarn vite build --mode honolink` in
 `client/`. Both the page and service worker then enforce standalone mode
@@ -18,7 +21,7 @@ WEB- PIN and verification on both ends. Site storage is isolated by origin.
 
 An authenticated browser on the LAN upgrades its current login with `application_id: honomitv-web` and its public key via the existing HonoLink upgrade endpoint. The `honomitv-web-honomitv` Applet and client identity are bound into the handshake and stored for resume. Existing Android upgrades continue to use the Honorebi Applet.
 
-For a standalone browser, the authenticated host claims its PIN with `application_id: honomitv-web` and no `session_id`. Both sides explicitly approve the verification string before a new browser login is issued. The server receives the eight-character PIN without the browser-facing `WEB-` prefix.
+For a standalone browser, the authenticated host claims its PIN with `application_id: honomitv-web` and no `session_id`. The browser displays the verification string. The user compares it on both devices and approves on the host. The browser acknowledges that encrypted approval automatically and keeps the established connection for the first requests. The server receives the eight-character PIN without the browser-facing `WEB-` prefix.
 
 After a direct connection opens, the host immediately resumes discovery for
 that binding. Keep the current peer serving requests until a replacement has
