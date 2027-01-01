@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 
 import Message from '@/message';
 import CloudflareZerotrust, { type ICloudflareZerotrustIdentity } from '@/services/CloudflareZerotrust';
+import { forgetHonoLink } from '@/services/HonoLink';
 import Users, { IUser, IUserUpdateRequest } from '@/services/Users';
 import useSettingsStore from '@/stores/SettingsStore';
 import Utils from '@/utils';
@@ -128,6 +129,7 @@ const useUserStore = defineStore('user', {
             settings_store.settings.sync_settings = false;
 
             // ブラウザからアクセストークンを削除
+            if (token !== null) void forgetHonoLink();
             Utils.deleteAccessToken();
 
             // 未ログイン状態に設定

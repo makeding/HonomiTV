@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
+import { cleanupOutdatedCaches, createHandlerBoundToURL, matchPrecache, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 
 import OfflineVideos from '@/services/OfflineVideos';
@@ -8,6 +8,11 @@ import OfflineVideoStorage from '@/services/OfflineVideoStorage';
 
 
 declare let self: ServiceWorkerGlobalScope;
+
+// 初回インストール時も、ログイン後のページを再読み込みせず直結に切り替えられるようにする。
+self.addEventListener('activate', event => {
+    event.waitUntil(self.clients.claim());
+});
 
 // generateSW が生成していた更新メッセージを維持し、5秒後の更新処理で待機中の Service Worker を有効化する
 self.addEventListener('message', (event) => {
@@ -19,6 +24,80 @@ self.addEventListener('message', (event) => {
 // Vite がビルドごとのアプリ資産一覧を注入し、従来の generateSW と同じ範囲を事前キャッシュする
 precacheAndRoute(self.__WB_MANIFEST);
 cleanupOutdatedCaches();
+
+// 宅内の API を優先する。読み取り時に到達できなかったページだけ直結に切り替える。
+// 更新要求を二重に実行しないよう、送信済みの POST 等は再送しない。
+const remoteClients = new Set<string>();
+let standalone: Promise<boolean> | undefined;
+self.addEventListener('fetch', event => {
+    const request = event.request;
+    const url = new URL(request.url);
+    if (url.origin !== self.location.origin || !url.pathname.startsWith('/api/') || !event.clientId) return;
+    event.respondWith((async () => {
+        standalone ??= matchPrecache('/honolink.json').then(async config => (await config!.json()).standalone);
+        if (!await standalone && !remoteClients.has(event.clientId)) {
+            try {
+                return await fetch(request);
+            } catch (error) {
+                if (request.method !== 'GET') throw error;
+            }
+        }
+        const client = await self.clients.get(event.clientId);
+        if (!client) return Response.error();
+        const {port1, port2} = new MessageChannel();
+        // ログインは control チャネルで確認済み。HTTP の資格情報は転送対象から外す。
+        const headers = Object.fromEntries([...request.headers].filter(([name]) =>
+            ['range', 'if-range', 'if-none-match', 'if-modified-since', 'accept', 'content-type', 'last-event-id'].includes(name)));
+        const meta = {method: request.method, path: url.pathname + url.search, headers};
+        const body = request.body ? await request.arrayBuffer() : null;
+        client.postMessage({type: 'honolink-http', meta, body}, [port2]);
+        return new Promise<Response>((resolve, reject) => {
+            let ended = false;
+            let received = 0;
+            let controller: ReadableStreamDefaultController<Uint8Array>;
+            const cancel = () => {
+                ended = true;
+                port1.postMessage('cancel');
+                port1.close();
+            };
+            const stream = new ReadableStream<Uint8Array>({
+                start(value) { controller = value; },
+                pull() {
+                    while (received >= 65536) {
+                        port1.postMessage('ack');
+                        received -= 65536;
+                    }
+                },
+                cancel,
+            });
+            request.signal.addEventListener('abort', () => {
+                cancel();
+                reject(request.signal.reason);
+            });
+            port1.onmessage = ({data}) => {
+                if (ended) return;
+                if (data === 'closed') {
+                    remoteClients.delete(event.clientId);
+                    const error = new Error('HonoLink disconnected');
+                    controller.error(error);
+                    reject(error);
+                    port1.close();
+                } else if (data === 'end') {
+                    controller.close();
+                    port1.close();
+                } else if (data instanceof ArrayBuffer) {
+                    received += data.byteLength;
+                    controller.enqueue(new Uint8Array(data));
+                } else {
+                    remoteClients.add(event.clientId);
+                    data.headers['x-honomitv-remote'] = '1';
+                    const empty = request.method === 'HEAD' || [204, 205, 304].includes(data.status);
+                    resolve(new Response(empty ? null : stream, data));
+                }
+            };
+        });
+    })());
+});
 
 // 通常画面は従来の generateSW と同じく index.html へ戻す
 // API・Cloudflare 内部 URL に加え、別 Service Worker が所有するデータ放送 VFS と明示的な PWA 無効化要求は対象外にする

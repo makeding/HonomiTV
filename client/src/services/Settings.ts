@@ -307,10 +307,13 @@ class Settings {
      * サーバー設定を取得する
      * @return サーバー設定 (取得に失敗した場合は null)
      */
-    static async fetchServerSettings(): Promise<IServerSettings | null> {
+    static async fetchServerSettings(background = false): Promise<IServerSettings | null> {
 
         // API リクエストを実行
         const response = await APIClient.get<IServerSettings>('/settings/server');
+
+        // 外出先では管理設定が非公開のため、予約機能の自動判定は未取得のままにする。
+        if (background && response.status === 403 && response.headers['x-honomitv-remote'] === '1') return null;
 
         // エラー処理
         if (response.type === 'error') {

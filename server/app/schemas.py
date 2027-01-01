@@ -589,6 +589,7 @@ class HonoLinkSettingsUpdate(HonoLinkSettings):
 
 class HonoLinkUpgrade(BaseModel):
     public_key: Annotated[str, Field(pattern='^[A-Za-z0-9_-]{43}$')]
+    application_id: Literal['honorebi', 'honomitv-web'] = 'honorebi'
 
 
 class HonoLinkInvitation(BaseModel):
@@ -599,6 +600,7 @@ class HonoLinkInvitation(BaseModel):
 class HonoLinkClaim(BaseModel):
     pin: Annotated[str, Field(pattern='^[A-HJ-NP-Z2-9]{8}$')]
     session_id: int | None = None
+    application_id: Literal['honorebi', 'honomitv-web'] = 'honorebi'
 
 
 class HonoLinkAttempt(BaseModel):

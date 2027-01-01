@@ -2,6 +2,16 @@
 
 ## HonoLink (explicit remote access)
 
+Both sites serve the same client build. Serve `/honolink.json` as
+`{"standalone":true}` on the static-only origin before PWA installation.
+The bundled value is false. In standalone mode the service worker routes
+API requests exclusively to the paired host; initial login requires the
+WEB- PIN and verification on both ends. Site storage is isolated by origin.
+
+An authenticated browser on the LAN upgrades its current login with `application_id: honomitv-web` and its public key via the existing HonoLink upgrade endpoint. The `honomitv-web-honomitv` Applet and client identity are bound into the handshake and stored for resume. Existing Android upgrades continue to use the Honorebi Applet.
+
+For a standalone browser, the authenticated host claims its PIN with `application_id: honomitv-web` and no `session_id`. Both sides explicitly approve the verification string before a new browser login is issued. The server receives the eight-character PIN without the browser-facing `WEB-` prefix.
+
 After a direct connection opens, the host immediately resumes discovery for
 that binding. Keep the current peer serving requests until a replacement has
 passed the pinned-key handshake, signed SDP and login checks on its own direct

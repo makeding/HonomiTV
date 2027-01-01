@@ -18,7 +18,7 @@ RESPONSE_HEADERS = {'content-type', 'content-length', 'content-range', 'accept-r
 class HonoLinkStream:
     """1 本の順序保証付きチャネルが 1 回の HTTP 要求または Cast 接続を所有する。"""
 
-    def __init__(self, app: ASGIApp, channel: RTCDataChannel, token: str):
+    def __init__(self, app: ASGIApp, channel: RTCDataChannel, token: str, client: tuple[str, int] | None = None):
         self.channel = channel
         self.inbox: asyncio.Queue[str | bytes] = asyncio.Queue(maxsize=128)
         self.writable = asyncio.Event()
@@ -26,7 +26,7 @@ class HonoLinkStream:
         channel.bufferedAmountLowThreshold = 128 * 1024
         channel.on('bufferedamountlow', self.writable.set)
         channel.on('message', self.receiveFrame)
-        self.task = asyncio.create_task(self.run(app, token))
+        self.task = asyncio.create_task(self.run(app, token, client))
         channel.on('close', self.task.cancel)
 
     def receiveFrame(self, frame: str | bytes) -> None:
@@ -48,7 +48,7 @@ class HonoLinkStream:
             self.window -= len(part)
             self.channel.send(part)
 
-    async def run(self, app: ASGIApp, token: str) -> None:
+    async def run(self, app: ASGIApp, token: str, client: tuple[str, int] | None = None) -> None:
         channel = self.channel
         ws = channel.label == 'ws'
         try:
@@ -77,7 +77,7 @@ class HonoLinkStream:
                 'type': 'websocket' if ws else 'http', 'asgi': {'version': '3.0', 'spec_version': '2.4'},
                 'scheme': 'wss' if ws else 'https', 'method': method, 'http_version': '1.1',
                 'path': decoded, 'raw_path': path.encode('ascii'), 'query_string': query.encode('ascii'),
-                'headers': headers, 'client': None, 'server': ('honomitv.invalid', 443), 'subprotocols': [],
+                'headers': headers, 'client': client, 'server': ('honomitv.invalid', 443), 'subprotocols': [],
             }
             connected = False
 

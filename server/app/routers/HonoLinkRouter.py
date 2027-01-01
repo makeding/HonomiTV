@@ -83,7 +83,7 @@ async def HonoLinkUpgradeAPI(
         raise HTTPException(status_code=422, detail='Invalid device key') from ex
     owner = TokenHash(token)
     login = await LoginSession.get(user_id=user.id, token_hash=owner)
-    if not login.honolink_capable:
+    if not login.honolink_capable and body.application_id != 'honomitv-web':
         raise HTTPException(status_code=403, detail='HONOLINK_CAPABILITY_REQUIRED')
     if login.honolink_binding:
         raise HTTPException(status_code=409, detail='Already linked')
@@ -92,6 +92,8 @@ async def HonoLinkUpgradeAPI(
            for host in HonoLink.ATTEMPTS.values()):
         raise HTTPException(status_code=409, detail='Upgrade already in progress')
     host = HonoLink.Host(request.app, user.id, owner, login)
+    if body.application_id == 'honomitv-web':
+        host.applet = 'honomitv-web-honomitv'
     host.peer = body.public_key
     host.invitation = asyncio.get_running_loop().create_future()
     HonoLink.ATTEMPTS[host.status.id] = host
@@ -114,6 +116,8 @@ async def HonoLinkClaimAPI(
     """明示的に入力された外出先の PIN だけを HonoLink に送る。"""
     RequireEnabled()
     login = None
+    if body.application_id == 'honomitv-web' and body.session_id is not None:
+        raise HTTPException(status_code=422, detail='Browser pairing requires a new login')
     if body.session_id is not None:
         login = await LoginSession.filter(
             id=body.session_id, user_id=user.id, revoked=False, expires_at__gt=datetime.now(JST),
@@ -130,6 +134,8 @@ async def HonoLinkClaimAPI(
         raise HTTPException(status_code=429, detail='Too many pairing attempts', headers={'Retry-After': str(int(attempts[0] + 60 - now) + 1)})
     attempts.append(now)
     host = HonoLink.Host(request.app, user.id, TokenHash(token), login)
+    if body.application_id == 'honomitv-web':
+        host.applet = 'honomitv-web-honomitv'
     HonoLink.ATTEMPTS[host.status.id] = host
     host.task = asyncio.create_task(host.run(body.pin))
     return host.status

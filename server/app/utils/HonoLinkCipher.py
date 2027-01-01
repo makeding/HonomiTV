@@ -35,6 +35,7 @@ class HonoLinkCipher:
     async def negotiate(
         cls, cid: str, pairing: bool, tv: str, host: str, identity: Ed25519PrivateKey,
         peer: Ed25519PublicKey, receive: Callable[[], Awaitable[bytes]], send: Callable[[bytes], Awaitable[None]],
+        applet: str, client: str,
     ) -> 'HonoLinkCipher':
         """署名・鍵のコミットメントを照合して、この接続の鍵を導出する。
 
@@ -50,7 +51,7 @@ class HonoLinkCipher:
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', cid):
             raise ValueError('connection_id')
         mode = 'pair' if pairing else 'resume'
-        prefix = f'HonoLink/e2e/1\nhonomitv-honorebi\nhonorebi\nhonomitv\n{mode}\n{cid}\n{tv}\n{host}\n'.encode()
+        prefix = f'HonoLink/e2e/1\n{applet}\n{client}\nhonomitv\n{mode}\n{cid}\n{tv}\n{host}\n'.encode()
 
         # テレビが一時鍵を確定してから家庭側の一時公開鍵を返す。
         commitment = await receive()

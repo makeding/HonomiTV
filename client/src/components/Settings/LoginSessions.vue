@@ -96,9 +96,14 @@
                         <span>最終アクセス {{formatTime(session.last_seen_at)}} · ログイン {{formatTime(session.created_at)}}</span>
                     </div>
                 </div>
-                <div v-if="session.honolink_enabled || !session.is_current" class="sessions__actions">
+                <div v-if="session.honolink_enabled || !session.is_current || linkEnabled" class="sessions__actions">
+                    <v-btn v-if="session.is_current && !session.honolink_enabled && linkEnabled"
+                        color="primary" variant="tonal" size="small" class="sessions__action-btn"
+                        :loading="authorizing" @click="authorizeBrowser">
+                        <Icon icon="fluent:link-20-regular" width="17" class="mr-1" />HonoLink を許可
+                    </v-btn>
                     <v-btn
-                        v-if="session.honolink_enabled || (linkEnabled && session.capabilities.includes('honolink'))"
+                        v-else-if="session.honolink_enabled || (linkEnabled && session.capabilities.includes('honolink'))"
                         :color="session.honolink_enabled ? 'error' : 'primary'"
                         variant="tonal"
                         size="small"
@@ -132,7 +137,7 @@
             </v-btn>
         </div>
 
-        <HonoLinkDialog v-if="linkOpen" :session="linkTarget" @close="linkOpen = false" @changed="refresh" />
+        <HonoLinkDialog v-if="linkOpen" :session="linkTarget" @close="linkOpen = false" @changed="linkChanged" />
 
         <v-dialog :model-value="selected !== null" max-width="460" :persistent="removing" @update:model-value="cancel">
             <v-card v-if="selected" class="sessions-dialog">
@@ -161,6 +166,7 @@ import { computed, onMounted, ref } from 'vue';
 import HonoLinkDialog from '@/components/Settings/HonoLinkDialog.vue';
 import Message from '@/message';
 import APIClient from '@/services/APIClient';
+import { allowHonoLink, forgetHonoLink } from '@/services/HonoLink';
 import Users, { type ILoginSession } from '@/services/Users';
 import useUserStore from '@/stores/UserStore';
 import { dayjs } from '@/utils';
@@ -178,6 +184,24 @@ const linkEnabled = ref<boolean | null>(null);
 const switching = ref(false);
 const disclaimer = ref(false);
 const settingsPath = '/users/me/honolink-settings';
+const authorizing = ref(false);
+
+async function authorizeBrowser() {
+    authorizing.value = true;
+    try {
+        await allowHonoLink();
+        await refresh();
+    } catch {
+        Message.error('HonoLink を許可できませんでした。宅内でページを再読み込みして再度お試しください。');
+    } finally {
+        authorizing.value = false;
+    }
+}
+
+async function linkChanged() {
+    if (linkTarget.value?.is_current) await forgetHonoLink();
+    await refresh();
+}
 
 function changeLinkSetting() {
     if (switching.value || loading.value || linkEnabled.value === null) return;

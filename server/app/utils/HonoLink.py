@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
 import socket
@@ -63,6 +64,28 @@ def Decode(value: object) -> bytes:
     return data
 
 
+def PeerClient(pc: RTCPeerConnection) -> tuple[str, int] | None:
+    sctp = pc.sctp
+    dtls = sctp.transport if sctp is not None else None
+    ice = dtls.transport if dtls is not None else None
+    conn = getattr(ice, '_connection', None)
+    nominated = getattr(conn, '_nominated', None)
+    if not nominated:
+        return None
+    pair = nominated.get(1) or next(iter(nominated.values()), None)
+    if pair is None:
+        return None
+    host, port = pair.remote_addr
+    if not host:
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+        host = str(address.ipv4_mapped if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped else address)
+    except ValueError:
+        pass
+    return (host, int(port))
+
+
 class Host:
     """1 ログインの認証、確認画面と WebRTC 接続の寿命を所有する。"""
 
@@ -81,11 +104,13 @@ class Host:
         self.pending_pc: RTCPeerConnection | None = None
         self.binding = ''
         self.peer = ''
+        self.applet = 'honomitv-honorebi'
         if login is not None and login.honolink_binding:
             record = json.loads(BINDING_CIPHER.decrypt(login.honolink_binding.encode()))
             self.key = Ed25519PrivateKey.from_private_bytes(Decode(record['key']))
             self.peer = record['peer']
             self.binding = record['session']
+            self.applet = record.get('applet', 'honomitv-honorebi')
         else:
             self.key = Ed25519PrivateKey.generate()
         self.public = Encode(self.key.public_key().public_bytes_raw())
@@ -122,9 +147,9 @@ class Host:
             async with asyncio.timeout(8):
                 self.ws = await client.ws_connect(ALTERNATE_URL, heartbeat=25, max_msg_size=65536)
         challenge = await self.receive('challenge')
-        message = f"HonoLink/v1/device\nhonomitv-honorebi\nhonomitv\n{self.public}\n{challenge['nonce']}"
+        message = f"HonoLink/v1/device\n{self.applet}\nhonomitv\n{self.public}\n{challenge['nonce']}"
         await self.send(
-            'auth', application_id='honomitv', applet_id='honomitv-honorebi',
+            'auth', application_id='honomitv', applet_id=self.applet,
             public_key=self.public, signature=Encode(self.key.sign(message.encode())),
         )
         await self.receive('ready')
@@ -150,6 +175,7 @@ class Host:
         async with asyncio.timeout(30):
             cipher = await HonoLinkCipher.negotiate(
                 cid, pairing, peer, self.public, self.key, peer_key, ReceiveHandshake, SendHandshake,
+                self.applet, 'honomitv-web' if self.applet == 'honomitv-web-honomitv' else 'honorebi',
             )
 
         async def SendSignal(kind: str, **fields: Any) -> None:
@@ -229,7 +255,7 @@ class Host:
                 channel.on('close', pc.close)
                 control.set_result(channel)
             elif self.pc is pc and token and channel.label in ('http', 'ws'):
-                stream = HonoLinkStream(self.app, channel, token)
+                stream = HonoLinkStream(self.app, channel, token, PeerClient(pc))
                 streams.add(stream.task)
                 stream.task.add_done_callback(streams.discard)
             else:
@@ -291,8 +317,10 @@ class Host:
                 raise ValueError('resume')
 
         user = await User.get(id=self.user_id)
+        peer_client = PeerClient(pc)
+        peer_ip = peer_client[0] if peer_client is not None else None
         if self.login is None:
-            issued = await IssueLogin(self.user_id, name, 'Pairing', None, honolink_capable=True)
+            issued = await IssueLogin(self.user_id, name, 'Pairing', peer_ip, honolink_capable=True)
             self.login = await LoginSession.get(token_hash=TokenHash(issued.access_token))
             credential = issued.access_token
         else:
@@ -301,6 +329,9 @@ class Host:
                 raise ValueError('login')
             from app.routers.UsersRouter import GetCurrentUser
             await GetCurrentUser(credential)
+            if peer_ip and self.login.ip_address != peer_ip:
+                await LoginSession.filter(id=self.login.id).update(ip_address=peer_ip)
+                self.login.ip_address = peer_ip
 
         login = self.login
         if pairing:
@@ -320,7 +351,7 @@ class Host:
             await previous.close()
 
     async def saveBinding(self, login: LoginSession) -> None:
-        record = json.dumps({'session': self.binding, 'peer': self.peer, 'key': Encode(self.key.private_bytes_raw())})
+        record = json.dumps({'session': self.binding, 'peer': self.peer, 'key': Encode(self.key.private_bytes_raw()), 'applet': self.applet})
         encrypted = BINDING_CIPHER.encrypt(record.encode()).decode()
         if not enabled or not await LoginSession.filter(
             id=login.id, revoked=False, expires_at__gt=datetime.now(JST), honolink_binding=None,

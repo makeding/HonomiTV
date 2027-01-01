@@ -141,6 +141,7 @@ export default defineConfig({
             useCredentials: true,
             // PWA のキャッシュに含めるファイル
             includeAssets: [
+                'honolink.json',
                 'assets/**',
             ],
             // manifest.json の内容

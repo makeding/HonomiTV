@@ -39,7 +39,7 @@ const useServerSettingsStore = defineStore('serverSettings', () => {
         }
 
         is_loading.value = true;
-        fetch_promise = Settings.fetchServerSettings()
+        fetch_promise = Settings.fetchServerSettings(true)
             .then((settings) => {
                 if (settings !== null) {
                     server_settings.value = settings;
