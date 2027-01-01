@@ -11,7 +11,6 @@ from app import schemas
 from app.constants import JST
 from app.models.LoginSession import LoginSession
 from app.models.User import User
-from app.routers.RemoteControlRouter import HasLanAccess
 from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
 from app.utils import HonoLink
 from app.utils.LoginSessions import TokenHash
@@ -73,9 +72,10 @@ async def HonoLinkUpgradeAPI(
     token: Annotated[str, Depends(type_token)],
     user: Annotated[User, Depends(GetCurrentUser)],
 ) -> schemas.HonoLinkInvitation:
-    """ログイン済みの宅内端末と公開鍵を交換し、同じログインに外出先からの接続を追加する。"""
+    """直接接続したログイン済みの端末と公開鍵を交換し、同じログインに外出先からの接続を追加する。"""
     RequireEnabled()
-    if not HasLanAccess(request):
+    # 別のサブネットからの直接接続も対象とし、HonoLink 経由の要求だけを区別する。
+    if 'x-honomitv-remote' in request.headers:
         raise HTTPException(status_code=403, detail='HONOLINK_LAN_REQUIRED')
     try:
         raw_key = HonoLink.Decode(body.public_key)
