@@ -174,34 +174,7 @@ const handleSettingCoverClick = () => {
 }
 
 // DPlayer のデフォルトスタイルを上書き
-.watch-player--net, .watch-player__video-error {
-    position: absolute;
-    inset: 0;
-    z-index: 6;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 16px;
-    padding: 24px;
-    text-align: center;
-    background: rgba(18, 16, 20, 0.9);
-    color: rgb(var(--v-theme-text));
-
-    &-message {
-        max-width: 460px;
-        margin: 0;
-        font-size: 14px;
-        line-height: 1.6;
-    }
-
-    &-actions {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-    }
-}
-
+.watch-player--net,
 .watch-player--standalone-data {
     // 実況非対応のネット視聴には、操作しても効果のないコメント設定を表示しない。
     .dplayer-setting-showdan,
