@@ -90,6 +90,71 @@ class _WebPMemoryWriter(ctypes.Structure):
     ]
 
 
+class _FrameExtractionWatchdog:
+    """録画解析ワーカーで、最後にフレームが進んでからの停止時間を監視する。"""
+
+    def __init__(self, process: subprocess.Popen[bytes], stall_seconds: float) -> None:
+        """
+        Args:
+            process: 読み取り待ちの解除に使う子プロセス
+            stall_seconds: 進捗が途絶えてから停止と判定するまでの秒数
+
+        Returns:
+            None
+        """
+
+        # 同期デコーダー専用。read() や demux() が戻らない間も監視スレッドは動作する。
+        self._condition = threading.Condition()
+        # progress() が期限を更新し、stop() が None を設定して監視終了を伝える。
+        self._stall_seconds = stall_seconds
+        self._deadline: float | None = time.monotonic() + stall_seconds
+        # デコーダーの正常な EOF と監視による打ち切りを呼び出し元で区別する。
+        self.timed_out = False
+
+        def Watch() -> None:
+            with self._condition:
+                while self._deadline is not None:
+                    remaining = self._deadline - time.monotonic()
+                    if remaining > 0:
+                        # 以前の期限に起きて最新の期限を再確認する。フレームごとのスレッド生成は不要。
+                        self._condition.wait(remaining)
+                        continue
+                    if process.poll() is None:
+                        self.timed_out = True
+                        process.kill()
+                    return
+
+        # stop() で終了を確認してから、呼び出し元がパイプと子プロセスを回収する。
+        self._thread = threading.Thread(target=Watch, daemon=True)
+        self._thread.start()
+
+    def progress(self) -> None:
+        """
+        Args:
+            なし
+
+        Returns:
+            None: 新しいフレームを取得した時点から期限を更新する
+        """
+
+        with self._condition:
+            self._deadline = time.monotonic() + self._stall_seconds
+
+    def stop(self) -> None:
+        """
+        Args:
+            なし
+
+        Returns:
+            None: 終了時は期限を待たずに監視を解除する
+        """
+
+        with self._condition:
+            self._deadline = None
+            self._condition.notify()
+        self._thread.join()
+
+
 class ThumbnailGenerator:
     """
     プレイヤーのシークバー用タイル画像と、候補区間内で最も良い1枚の代表サムネイルを生成するクラス
@@ -117,8 +182,8 @@ class ThumbnailGenerator:
 
     # 外部プロセスのタイムアウト設定
     MMTS_COLOR_TRANSFER_PROBE_TIMEOUT: ClassVar[int] = 60  # MMT/TLV の映像伝達特性を先頭 I フレームから取得するタイムアウト時間 (秒)
-    MMTS_FRAME_EXTRACTION_TIMEOUT: ClassVar[int] = 900  # MMT/TLV を FFmpeg で先頭から走査するフレーム抽出のタイムアウト時間 (秒)
-    TSREADEX_FRAME_EXTRACTION_TIMEOUT: ClassVar[int] = 600  # tsreadex 経由のフレーム抽出タイムアウト時間 (秒)
+    MMTS_FRAME_STALL_SECONDS: ClassVar[float] = 900  # FFmpeg から次の完全なフレームが届くまでの猶予
+    TSREADEX_FRAME_STALL_SECONDS: ClassVar[float] = 600  # tsreadex 経由で映像時刻が進むまでの猶予
     FRAME_EXTRACTION_MAX_DEMUX_PACKETS: ClassVar[int] = 20000  # 1候補位置でフレーム探索する最大パケット数
     FRAME_EXTRACTION_MAX_CONSECUTIVE_FAILURES: ClassVar[int] = 10  # 連続失敗時に残り候補を黒画像で埋める閾値
 
@@ -1064,15 +1129,8 @@ class ThumbnailGenerator:
                         stderr = errors,
                     ) as process:
                         assert process.stdout is not None
-                        # 入力が途切れて read() が待機中でも、従来の制限時間でデコーダーを停止する。
-                        timed_out = False
-                        def StopDecoder() -> None:
-                            nonlocal timed_out
-                            timed_out = True
-                            process.kill()
-
-                        timeout = threading.Timer(self.MMTS_FRAME_EXTRACTION_TIMEOUT, StopDecoder)
-                        timeout.start()
+                        # 長時間録画でも、完全なフレームが出力される間は抽出を続ける。
+                        watchdog = _FrameExtractionWatchdog(process, self.MMTS_FRAME_STALL_SECONDS)
                         try:
                             decoded_frame_count = 0
                             last_frame = None
@@ -1087,20 +1145,21 @@ class ThumbnailGenerator:
                                     break
                                 last_frame = np.frombuffer(data, dtype=np.uint8).reshape((scoring_height, scoring_width, 3))
                                 decoded_frame_count += 1
+                                watchdog.progress()
                                 yield last_frame
                             process.wait()
                         finally:
-                            timeout.cancel()
+                            watchdog.stop()
                             if process.poll() is None:
                                 process.kill()
                 finally:
                     if source.poll() is None:
                         source.kill()
 
-                if timed_out:
+                if watchdog.timed_out:
                     logging.error(
-                        f'{self.file_path}: FFmpeg MMT/TLV frame extraction timed out after '
-                        f'{self.MMTS_FRAME_EXTRACTION_TIMEOUT} seconds.'
+                        f'{self.file_path}: FFmpeg MMT/TLV extraction stalled for '
+                        f'{self.MMTS_FRAME_STALL_SECONDS}s at frame {decoded_frame_count}/{expected_frame_count}.'
                     )
                     return
 
@@ -1143,6 +1202,7 @@ class ThumbnailGenerator:
         """
 
         tsreadex_process: subprocess.Popen[bytes] | None = None
+        watchdog: _FrameExtractionWatchdog | None = None
         container: Any | None = None
         try:
             start_time_frame_extraction = time.time()
@@ -1193,6 +1253,7 @@ class ThumbnailGenerator:
 
             # パイプ入力は seek できないため、tsreadex の出力を先頭から順次デコードする
             ## 通常経路の backward seek に近づけるため、候補時刻を超えた時点で直前の I フレームを採用する
+            watchdog = _FrameExtractionWatchdog(tsreadex_process, self.TSREADEX_FRAME_STALL_SECONDS)
             container_for_read = cast(Any, av.open(tsreadex_process.stdout, format='mpegts'))
             container = container_for_read
             if len(container_for_read.streams.video) == 0:
@@ -1227,20 +1288,18 @@ class ThumbnailGenerator:
 
             first_frame_time: float | None = None
             previous_frame_bgr: NDArray[np.uint8] | None = None
-            previous_frame_relative_time: float | None = None
+            latest_frame_time: float | None = None
             next_candidate_index = 0
             for decoded_frame in DecodeIFrames():
-                if time.time() - start_time_frame_extraction > self.TSREADEX_FRAME_EXTRACTION_TIMEOUT:
-                    logging.error(
-                        f'{self.file_path}: tsreadex frame extraction timed out after '
-                        f'{self.TSREADEX_FRAME_EXTRACTION_TIMEOUT} seconds.'
-                    )
-                    return
                 if decoded_frame.time is None:
                     continue
                 if first_frame_time is None:
                     first_frame_time = float(decoded_frame.time)
                 relative_time = float(decoded_frame.time) - first_frame_time
+                # 同じ時刻の繰り返しや巻き戻りは進捗に含めず、最も先まで到達した時刻で更新する。
+                if latest_frame_time is None or relative_time > latest_frame_time:
+                    latest_frame_time = relative_time
+                    watchdog.progress()
 
                 # 既存のスコアリング入力と同じ解像度に縮小し、次の候補時刻をまたいだ時に直前フレームとして使う
                 img_rgb = decoded_frame.to_ndarray(format='rgb24')
@@ -1254,18 +1313,27 @@ class ThumbnailGenerator:
                     next_candidate_index += 1
 
                 previous_frame_bgr = bgr_frame
-                previous_frame_relative_time = relative_time
 
                 # 必要な候補枚数を取得したら、tsreadex 側の入力パイプを閉じて処理を終える
                 if next_candidate_index >= expected_frame_count:
                     break
 
+            # 監視によるパイプ切断は、録画末尾の不足分を補完する前に失敗として返す。
+            watchdog.stop()
+            timed_out = watchdog.timed_out
+            watchdog = None
+            if timed_out:
+                logging.error(
+                    f'{self.file_path}: tsreadex extraction stalled for '
+                    f'{self.TSREADEX_FRAME_STALL_SECONDS}s at frame {next_candidate_index}/{expected_frame_count}.'
+                )
+                return
+
             # 最後の I フレーム以降に残った候補は、通常経路の backward seek と同じく末尾側の直前フレームで埋める
             ## デコード済みフレームが1枚もない場合は、後続の不足補完で黒画像にする
             while (
                 next_candidate_index < expected_frame_count and
-                previous_frame_bgr is not None and
-                previous_frame_relative_time is not None
+                previous_frame_bgr is not None
             ):
                 yield previous_frame_bgr
                 next_candidate_index += 1
@@ -1291,6 +1359,8 @@ class ThumbnailGenerator:
             logging.error(f'{self.file_path}: Error in tsreadex frame extraction and scoring:', exc_info=ex)
             return
         finally:
+            if watchdog is not None:
+                watchdog.stop()
             if container is not None:
                 try:
                     container.close()
