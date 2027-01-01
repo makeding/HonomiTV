@@ -427,6 +427,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
         this.player.on('tlv_event_info', this.handleEventInfo);
         this.player.on('tlv_stream_event' as DPlayerType.Events, this.handleStreamEvent);
         this.player.on('tlv_viewer_participation' as DPlayerType.Events, this.handleViewerParticipation);
+        if (this.playback_mode === 'Video') this.player.on('emptied', this.clearPlaybackEvents);
         this.player.on('tlv_tracks', this.handleCaptionTracks);
         this.player.on('tlv_caption_data', this.handleCaptionData);
         this.initRemoconButtons();
@@ -445,6 +446,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
         this.player.off('tlv_event_info', this.handleEventInfo);
         this.player.off('tlv_stream_event' as DPlayerType.Events, this.handleStreamEvent);
         this.player.off('tlv_viewer_participation' as DPlayerType.Events, this.handleViewerParticipation);
+        if (this.playback_mode === 'Video') this.player.off('emptied', this.clearPlaybackEvents);
         this.player.off('tlv_tracks', this.handleCaptionTracks);
         this.player.off('tlv_caption_data', this.handleCaptionData);
         this.remocon_abort_controller?.abort();
@@ -532,7 +534,7 @@ class TLVDataBroadcastingManager implements PlayerManager {
 
     private async beginSession(): Promise<void> {
         const generation = ++this.session_generation;
-        this.host?.clearCurrentStreamEvents();
+        this.clearPlaybackEvents();
         this.resource_revisions.clear();
         this.applications.clear();
         this.program_events.clear();
@@ -553,7 +555,6 @@ class TLVDataBroadcastingManager implements PlayerManager {
         // レイアウト設定は選局中のサービス / セッションだけに属するため、
         // 非同期の VFS 構築より先に消して、前のチャンネルの LCT 背景色を残さない。
         this.applyLayoutBackgroundColor(null);
-        (this.host as ViewerParticipationHost | null)?.resetViewerParticipationNotifications?.();
         this.exitApplication();
         this.toggleRemoconLoading(true);
         this.toggleRemoconEnabled(false);
@@ -796,6 +797,13 @@ class TLVDataBroadcastingManager implements PlayerManager {
         // リスナー登録前に受信済みの LCT も、DPlayer が保持するスナップショットから復元する。
         this.handleLayoutConfiguration(this.player.plugins.tlv?.layoutConfiguration() ?? null);
     }
+
+    // 録画のシークで MediaSource が破棄されたら、遷移先の文書に再通知する即時イベントも初期化する。
+    // カルーセルの資源と表示中の文書はそのまま維持する。
+    private readonly clearPlaybackEvents = (): void => {
+        this.host?.clearCurrentStreamEvents();
+        (this.host as ViewerParticipationHost | null)?.resetViewerParticipationNotifications?.();
+    };
 
     private readonly handleStreamEvent = (detail?: Event | TLVStreamEvent): void => {
         const event = detail as TLVStreamEvent;
