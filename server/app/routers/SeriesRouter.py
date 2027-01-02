@@ -423,24 +423,49 @@ async def GetSeriesSummaries(
         filter_params.append(series_id)
     where_clause = f'WHERE {" AND ".join(filter_clauses)}' if filter_clauses else ''
 
+    direction = 'DESC' if order == 'desc' else 'ASC'
     series_query = f"""
+        WITH paged_series AS MATERIALIZED (
+            SELECT
+                s.id,
+                s.title,
+                s.description AS series_description,
+                s.genres,
+                s.bangumi_subject_id,
+                s.bangumi_subject_name,
+                s.bangumi_subject_name_cn,
+                s.bangumi_subject_summary,
+                s.bangumi_subject_image_url,
+                COUNT(rp.id) AS recorded_programs_count,
+                MAX(rv.file_created_at) AS latest_video_file_created_at,
+                s.created_at,
+                s.updated_at
+            FROM series s
+            LEFT JOIN recorded_programs rp ON rp.series_id = s.id
+            LEFT JOIN recorded_videos rv ON rv.recorded_program_id = rp.id
+            {where_clause}
+            GROUP BY s.id
+            ORDER BY latest_video_file_created_at {direction},
+                     s.id {direction}
+            LIMIT ? OFFSET ?
+        )
         SELECT
-            s.id,
-            s.title,
+            ps.id,
+            ps.title,
             COALESCE((
                 SELECT NULLIF(TRIM(rp_description.description), '')
                 FROM recorded_programs rp_description
-                WHERE rp_description.series_id = s.id
+                WHERE rp_description.series_id = ps.id
                   AND TRIM(rp_description.description) != ''
                 ORDER BY rp_description.start_time DESC, rp_description.id DESC
                 LIMIT 1
-            ), s.description) AS description,
-            s.genres,
-            s.bangumi_subject_id,
-            s.bangumi_subject_name,
-            s.bangumi_subject_name_cn,
-            s.bangumi_subject_summary,
-            s.bangumi_subject_image_url,
+            ), ps.series_description) AS description,
+            ps.genres,
+            ps.bangumi_subject_id,
+            ps.bangumi_subject_name,
+            ps.bangumi_subject_name_cn,
+            ps.bangumi_subject_summary,
+            ps.bangumi_subject_image_url,
             COALESCE((
                 SELECT JSON_GROUP_ARRAY(recent_recorded_programs.id)
                 FROM (
@@ -460,7 +485,7 @@ async def GetSeriesSummaries(
                         FROM recorded_programs rp_thumbnail
                         INNER JOIN recorded_videos rv_thumbnail
                             ON rv_thumbnail.recorded_program_id = rp_thumbnail.id
-                        WHERE rp_thumbnail.series_id = s.id
+                        WHERE rp_thumbnail.series_id = ps.id
                           AND rv_thumbnail.thumbnail_info IS NOT NULL
                     ) AS distinct_thumbnails
                     WHERE distinct_thumbnails.duplicate_rank = 1
@@ -473,7 +498,7 @@ async def GetSeriesSummaries(
                 FROM (
                     SELECT rp_channel.channel_id
                     FROM recorded_programs rp_channel
-                    WHERE rp_channel.series_id = s.id
+                    WHERE rp_channel.series_id = ps.id
                       AND rp_channel.channel_id IS NOT NULL
                     GROUP BY rp_channel.channel_id
                     ORDER BY MAX(rp_channel.start_time) DESC
@@ -493,7 +518,7 @@ async def GetSeriesSummaries(
                             ELSE 7
                         END AS priority
                     FROM recorded_programs rp_website, JSON_EACH(rp_website.detail) AS detail_entry
-                    WHERE rp_website.series_id = s.id
+                    WHERE rp_website.series_id = ps.id
                       AND detail_entry.key IN (
                           'ホームページ', '公式サイト', '公式HP', '公式ページ', '番組HP',
                           '番組ホームページ'
@@ -502,18 +527,13 @@ async def GetSeriesSummaries(
                     ORDER BY priority, rp_website.start_time DESC
                 ) AS official_details
             ), '[]') AS official_website_sources,
-            COUNT(rp.id) AS recorded_programs_count,
-            MAX(rv.file_created_at) AS latest_video_file_created_at,
-            s.created_at,
-            s.updated_at
-        FROM series s
-        LEFT JOIN recorded_programs rp ON rp.series_id = s.id
-        LEFT JOIN recorded_videos rv ON rv.recorded_program_id = rp.id
-        {where_clause}
-        GROUP BY s.id
-        ORDER BY latest_video_file_created_at {'DESC' if order == 'desc' else 'ASC'},
-                 s.id {'DESC' if order == 'desc' else 'ASC'}
-        LIMIT ? OFFSET ?
+            ps.recorded_programs_count,
+            ps.latest_video_file_created_at,
+            ps.created_at,
+            ps.updated_at
+        FROM paged_series ps
+        ORDER BY ps.latest_video_file_created_at {direction},
+                 ps.id {direction}
     """
     total_query = f'SELECT COUNT(*) AS count FROM series s {where_clause}'
 
