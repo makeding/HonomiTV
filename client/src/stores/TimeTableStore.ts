@@ -405,7 +405,7 @@ const useTimeTableStore = defineStore('timetable', () => {
      * 番組表データを初期ロードする
      * ChannelsStore の初期化完了を待ってから、1日分の全データを取得する
      */
-    async function initialLoad(): Promise<void> {
+    async function initialLoad(initial_channel_type: ChannelTypePretty | null = null): Promise<void> {
         is_loading.value = true;
         is_initial_load_completed.value = false;
 
@@ -418,8 +418,13 @@ const useTimeTableStore = defineStore('timetable', () => {
             selected_date.value = getTodayStartTime();
 
             // デフォルトのチャンネルタイプを設定
-            // ピン留めがあればピン留め、なければ地デジ、それもなければ最初に存在するタイプ
-            selected_channel_type.value = getDefaultChannelType();
+            // URL の #hash で有効なチャンネルタイプが指定されていれば優先する
+            if (initial_channel_type !== null && available_channel_types.value.has(initial_channel_type)) {
+                selected_channel_type.value = initial_channel_type;
+            } else {
+                // ピン留めがあればピン留め、なければ地デジ、それもなければ最初に存在するタイプ
+                selected_channel_type.value = getDefaultChannelType();
+            }
 
             // 1日分の番組表データを取得
             const success = await fetchTimeTableData();

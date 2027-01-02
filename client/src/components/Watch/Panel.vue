@@ -154,7 +154,67 @@ export default defineComponent({
             return this.panel_active_tab === 'RecordedProgram' || this.panel_active_tab === 'Series';
         }
     },
+    watch: {
+        panel_active_tab(newTab: string) {
+            this.syncHashFromPanelTab(newTab);
+        },
+        '$route.hash'(newHash: string) {
+            this.applyPanelTabFromHash(newHash);
+        },
+    },
+    mounted() {
+        if (!this.applyPanelTabFromHash(this.$route.hash)) {
+            this.syncHashFromPanelTab(this.panel_active_tab);
+        }
+    },
     methods: {
+        applyPanelTabFromHash(hash: string): boolean {
+            const slug = hash.replace(/^#/, '').toLowerCase();
+            if (slug === '') return false;
+            if (this.playback_mode === 'Live') {
+                const map: Record<string, 'Program' | 'Channel' | 'Comment' | 'Twitter'> = {
+                    'program': 'Program',
+                    'channel': 'Channel',
+                    'comment': 'Comment',
+                    'twitter': 'Twitter',
+                };
+                const target = map[slug];
+                if (target === undefined) return false;
+                if (this.playerStore.tv_panel_active_tab !== target) {
+                    this.playerStore.tv_panel_active_tab = target;
+                }
+                return true;
+            }
+            const map: Record<string, 'RecordedProgram' | 'Series' | 'Comment' | 'Twitter'> = {
+                'recorded-program': 'RecordedProgram',
+                'program': 'RecordedProgram',
+                'series': 'Series',
+                'comment': 'Comment',
+                'twitter': 'Twitter',
+            };
+            const target = map[slug];
+            if (target === undefined) return false;
+            if (this.playerStore.video_panel_active_tab !== target) {
+                this.playerStore.video_panel_active_tab = target;
+            }
+            return true;
+        },
+        syncHashFromPanelTab(tab: string): void {
+            const slugMap: Record<string, string> = {
+                'Program': 'program',
+                'RecordedProgram': 'recorded-program',
+                'Channel': 'channel',
+                'Series': 'series',
+                'Comment': 'comment',
+                'Twitter': 'twitter',
+            };
+            const slug = slugMap[tab];
+            if (slug === undefined) return;
+            const nextHash = `#${slug}`;
+            if (this.$route.hash !== nextHash) {
+                this.$router.replace({ query: this.$route.query, hash: nextHash }).catch(() => {});
+            }
+        },
         toggleRemocon(): void {
             if (this.supports_data_broadcasting === false) {
                 Message.info('ネットテレビはデータ放送に対応していません。');

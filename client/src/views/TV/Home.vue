@@ -185,6 +185,7 @@ import useServerSettingsStore from '@/stores/ServerSettingsStore';
 import useSettingsStore from '@/stores/SettingsStore';
 import useToruCountStore from '@/stores/ToruCountStore';
 import Utils, { ChannelUtils, ProgramUtils, dayjs } from '@/utils';
+import { channelTypePrettyToHash, hashToChannelTypePretty } from '@/utils/TabHashUtils';
 
 interface HomeChannel {
     key: string;
@@ -266,6 +267,13 @@ export default defineComponent({
             // 現在なアクティブなタブを Swiper 側に随時反映する
             // ローディング中のみスライドアニメーションを実行せずに即座に切り替える
             this.swiper_instance?.slideTo(this.active_tab_index, this.is_loading === true ? 0 : undefined);
+
+            if (this.is_loading === false) {
+                this.syncHashFromActiveTab();
+            }
+        },
+        '$route.hash'(newHash: string) {
+            this.applyTabFromHash(newHash);
         },
         home_channels_list_with_pinned() {
             this.$nextTick(() => {
@@ -276,9 +284,11 @@ export default defineComponent({
     // 開始時に実行
     async mounted() {
 
+        const hasExplicitHashTab = this.applyTabFromHash(this.$route.hash);
+
         // ピン留めされているチャンネルがないなら、タブを地デジタブに切り替える
         // ピン留めができる事を示唆するためにピン留めタブ自体は残す
-        if (this.settingsStore.settings.pinned_channel_ids.length === 0) {
+        if (!hasExplicitHashTab && this.settingsStore.settings.pinned_channel_ids.length === 0) {
             this.active_tab_index = 1;
         }
 
@@ -294,9 +304,12 @@ export default defineComponent({
         });
         await this.channelsStore.update();
 
+        // 更新後のタブ構成に対して URL の #hash を再適用する
+        const appliedHashAfterUpdate = this.applyTabFromHash(this.$route.hash);
+
         // この時点でピン留めされているチャンネルがないなら、タブを地デジタブに切り替える
         // ピン留めされているチャンネル自体はあるが、現在放送されていないため表示できない場合に備える
-        if (this.home_channels_list_with_pinned.get('ピン留め')?.length === 0) {
+        if (!appliedHashAfterUpdate && this.home_channels_list_with_pinned.get('ピン留め')?.length === 0) {
             this.active_tab_index = 1;
         }
 
@@ -315,6 +328,7 @@ export default defineComponent({
         // チャンネル情報の更新が終わったタイミングでローディング状態を解除する
         await Utils.sleep(0.01);  // 少し待たないとタブのハイライトがアニメーションされてしまう
         this.is_loading = false;
+        this.syncHashFromActiveTab();
     },
     // 終了前に実行
     beforeUnmount() {
@@ -327,6 +341,27 @@ export default defineComponent({
         this.scroll_abort_controller = new AbortController();
     },
     methods: {
+
+        applyTabFromHash(hash: string): boolean {
+            const targetType = hashToChannelTypePretty(hash);
+            if (targetType === null) return false;
+            const keys = Array.from(this.home_channels_list_with_pinned.keys());
+            const targetIndex = keys.indexOf(targetType);
+            if (targetIndex < 0) return false;
+            if (this.active_tab_index !== targetIndex) {
+                this.active_tab_index = targetIndex;
+            }
+            return true;
+        },
+
+        syncHashFromActiveTab(): void {
+            const activeType = this.activeChannelType;
+            if (activeType === null) return;
+            const nextHash = channelTypePrettyToHash(activeType);
+            if (this.$route.hash !== nextHash) {
+                this.$router.replace({ query: this.$route.query, hash: nextHash }).catch(() => {});
+            }
+        },
 
         // Swiper のスライド切り替えアニメーション完了後に新しいタブのスクロール位置を復元
         onSlideChangeTransitionEnd() {

@@ -168,6 +168,7 @@
 <script lang="ts" setup>
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
 import type { Dayjs } from 'dayjs';
 
@@ -186,9 +187,12 @@ import useServerSettingsStore from '@/stores/ServerSettingsStore';
 import useSettingsStore from '@/stores/SettingsStore';
 import useTimeTableStore, { CHANNEL_TYPE_DISPLAY_ORDER } from '@/stores/TimeTableStore';
 import Utils, { dayjs, dayjsOriginal, ProgramUtils } from '@/utils';
+import { channelTypePrettyToHash, extractDrawerSubTab, hashToChannelTypePretty } from '@/utils/TabHashUtils';
 
 
 // ストア
+const route = useRoute();
+const router = useRouter();
 const timetableStore = useTimeTableStore();
 
 // コンポーネント参照
@@ -807,8 +811,38 @@ onMounted(async () => {
     // サーバー設定を取得（バックエンド種別の判定用）
     await serverSettingsStore.fetchServerSettingsOnce();
 
-    // 番組表データの初期ロード
-    await timetableStore.initialLoad();
+    // 番組表データの初期ロード (URL の #hash でチャンネル種別が指定されていれば優先する)
+    const initialChannelType = hashToChannelTypePretty(route.hash);
+    await timetableStore.initialLoad(initialChannelType);
+
+    if (timetableStore.selected_channel_type !== null) {
+        const baseHash = channelTypePrettyToHash(timetableStore.selected_channel_type);
+        const drawerTab = isDrawerOpen.value ? extractDrawerSubTab(route.hash) : null;
+        const nextHash = drawerTab !== null ? `${baseHash}/${drawerTab}` : baseHash;
+        if (route.hash !== nextHash) {
+            router.replace({ query: route.query, hash: nextHash }).catch(() => {});
+        }
+    }
+});
+
+watch(() => timetableStore.selected_channel_type, (nextType) => {
+    if (nextType === null || !timetableStore.is_initial_load_completed) return;
+    const baseHash = channelTypePrettyToHash(nextType);
+    const drawerTab = isDrawerOpen.value ? extractDrawerSubTab(route.hash) : null;
+    const nextHash = drawerTab !== null ? `${baseHash}/${drawerTab}` : baseHash;
+    if (route.hash !== nextHash) {
+        router.replace({ query: route.query, hash: nextHash }).catch(() => {});
+    }
+});
+
+watch(() => route.hash, (newHash) => {
+    if (!timetableStore.is_initial_load_completed) return;
+    const targetType = hashToChannelTypePretty(newHash);
+    if (targetType !== null &&
+        targetType !== timetableStore.selected_channel_type &&
+        timetableStore.available_channel_types.has(targetType)) {
+        timetableStore.changeChannelType(targetType);
+    }
 });
 
 onUnmounted(() => {

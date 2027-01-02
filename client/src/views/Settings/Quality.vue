@@ -297,6 +297,24 @@ export default defineComponent({
         },
     },
     watch: {
+        tab(newTab: number | null) {
+            if (newTab === null) return;
+            const nextHash = newTab === 1 ? '#mobile' : '#wifi';
+            if (this.$route.hash !== nextHash) {
+                this.$router.replace({ query: this.$route.query, hash: nextHash }).catch(() => {});
+            }
+        },
+        '$route.hash': {
+            immediate: true,
+            handler(newHash: string) {
+                const normalized = newHash.replace(/^#/, '').toLowerCase();
+                if (normalized === 'mobile' && this.tab !== 1) {
+                    this.tab = 1;
+                } else if ((normalized === 'wifi' || normalized === '') && this.tab !== 0) {
+                    this.tab = 0;
+                }
+            },
+        },
         'settingsStore.settings.tv_data_saver_mode': {
             immediate: true,
             handler(value: boolean) {

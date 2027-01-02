@@ -188,6 +188,7 @@
 <script lang="ts" setup>
 
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, toRaw } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 
 import ReservationProgramInfo from '@/components/Reservations/ReservationProgramInfo.vue';
 import ReservationRecordingSettings from '@/components/Reservations/ReservationRecordingSettings.vue';
@@ -197,6 +198,7 @@ import { type IGGuideCollectionAsset, type IProgram } from '@/services/Programs'
 import Reservations, { type IReservation, type IRecordSettings, type IRecordSettingsPresets } from '@/services/Reservations';
 import useServerSettingsStore from '@/stores/ServerSettingsStore';
 import { ProgramUtils } from '@/utils';
+import { buildHashWithDrawerTab, extractDrawerSubTab } from '@/utils/TabHashUtils';
 
 // Props
 const props = defineProps<{
@@ -232,6 +234,8 @@ const closeButton = ref<HTMLButtonElement | null>(null);
 let opener: HTMLElement | null = null;
 
 // サーバー設定（バックエンド種別の判定用）
+const route = useRoute();
+const router = useRouter();
 const serverSettingsStore = useServerSettingsStore();
 const serverSettings = computed(() => serverSettingsStore.server_settings);
 
@@ -324,17 +328,44 @@ watch(isVisible, (newValue) => {
         opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         void nextTick(() => closeButton.value?.focus({preventScroll: true}));
         document.addEventListener('keydown', onKeydown);
-        // 開かれた時は番組情報タブを表示
-        activeTab.value = 'info';
+        // 開かれた時は番組情報タブを表示（URL の #hash に有効なサブタブがあれば優先）
+        const hashTab = extractDrawerSubTab(route.hash);
+        activeTab.value = hashTab === 'settings' && showSettingsTab.value ? 'settings' : 'info';
         hasChanges.value = false;
+        const nextHash = buildHashWithDrawerTab(route.hash, activeTab.value);
+        if (route.hash !== nextHash) {
+            router.replace({ query: route.query, hash: nextHash }).catch(() => {});
+        }
         // ページ全体のスクロールを無効にする
         document.documentElement.classList.add('v-overlay-scroll-blocked');
     } else {
         document.removeEventListener('keydown', onKeydown);
         if (opener?.isConnected) opener.focus({preventScroll: true});
         opener = null;
+        const nextHash = buildHashWithDrawerTab(route.hash, null);
+        if (route.hash !== nextHash) {
+            router.replace({ query: route.query, hash: nextHash }).catch(() => {});
+        }
         // ページ全体のスクロールを有効に戻す
         document.documentElement.classList.remove('v-overlay-scroll-blocked');
+    }
+});
+
+watch(activeTab, (newTab) => {
+    if (!isVisible.value) return;
+    const nextHash = buildHashWithDrawerTab(route.hash, newTab);
+    if (route.hash !== nextHash) {
+        router.replace({ query: route.query, hash: nextHash }).catch(() => {});
+    }
+});
+
+watch(() => route.hash, (newHash) => {
+    if (!isVisible.value) return;
+    const hashTab = extractDrawerSubTab(newHash);
+    if (hashTab === 'settings' && showSettingsTab.value && activeTab.value !== 'settings') {
+        activeTab.value = 'settings';
+    } else if (hashTab === 'info' && activeTab.value !== 'info') {
+        activeTab.value = 'info';
     }
 });
 
