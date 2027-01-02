@@ -305,6 +305,24 @@ class SeriesIndexerTest(unittest.TestCase):
                 self.assertEqual(parsed.episode_number, '1')
                 self.assertEqual(parsed.subtitle, 'はじめてのスペースコロニー')
 
+    def test_bs11_mouichido_mitai_anime_slot_merges_into_work_series(self) -> None:
+        """BS11 の「もう一度見たい!アニメ」放送枠を外し、元の作品シリーズの該当話数として扱う。"""
+
+        cases = [
+            ('もう一度見たい!アニメ 「テムパル〜アイテムの力〜」 第9話', 'テムパル〜アイテムの力〜', '9', None),
+            ('もう一度見たい!アニメ『テムパル〜アイテムの力〜』 第9話「副題」', 'テムパル〜アイテムの力〜', '9', '副題'),
+            ('もう一度見たい!アニメ 第9話「テムパル〜アイテムの力〜」', 'テムパル〜アイテムの力〜', '9', None),
+            ('もう一度見たい!アニメ テムパル〜アイテムの力〜 第9話', 'テムパル〜アイテムの力〜', '9', None),
+        ]
+        for title, expected_title, expected_episode, expected_subtitle in cases:
+            with self.subTest(title=title):
+                parsed = ParseSeriesTitle(title, ANIME_GENRES)
+                self.assertIsNotNone(parsed)
+                assert parsed is not None
+                self.assertEqual(parsed.display_title, expected_title)
+                self.assertEqual(parsed.episode_number, expected_episode)
+                self.assertEqual(parsed.subtitle, expected_subtitle)
+
     def test_empty_description_does_not_interrupt_series_rebuild(self) -> None:
         """空文字の description は先頭行を持たなくても通常のタイトル解析を続行する。"""
 

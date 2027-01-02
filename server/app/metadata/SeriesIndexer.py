@@ -47,7 +47,7 @@ EPISODELESS_SERIES_GENRES = {'バラエティ', '音楽'}
 
 # EPG タイトルの先頭に付与される放送枠名。作品名そのものではないため除外する。
 PROGRAM_SLOT_PREFIX_PATTERN = re.compile(
-    r'^(?:(?:<[^<>]+>|＜[^＜＞]+＞)|(?:アニメギルド|アニメA[・･]|火アニバル))\s*',
+    r'^(?:(?:<[^<>]+>|＜[^＜＞]+＞)|(?:アニメギルド|アニメA[・･]|火アニバル|もう一度見たい[!！]?\s*アニメ[・･]?))\s*',
     flags=re.IGNORECASE,
 )
 PROGRAM_TYPE_PREFIX_PATTERN = re.compile(r'^(?:(?:TV|テレビ)?アニメ)\s+', flags=re.IGNORECASE)
@@ -301,6 +301,7 @@ def ParseSeriesTitle(
     normalized_source = unicodedata.normalize('NFKC', title).strip()
     normalized_source = PROGRAM_MARK_PATTERN.sub('', normalized_source)
     normalized_source = re.sub(r'\((?:二|字|再)\)', '', normalized_source)
+    slot_prefix_stripped = PROGRAM_SLOT_PREFIX_PATTERN.match(normalized_source) is not None
     normalized_source = PROGRAM_SLOT_PREFIX_PATTERN.sub('', normalized_source)
     normalized_source = PROGRAM_TYPE_PREFIX_PATTERN.sub('', normalized_source)
     normalized_source = PROGRAM_SLOT_MARK_PATTERN.sub('', normalized_source)
@@ -377,6 +378,10 @@ def ParseSeriesTitle(
         if is_episode_from_description
         else title_without_quoted_subtitle[:episode_match.start()]
     ).strip(' 　・:-(（')
+    if not display_title and slot_prefix_stripped and subtitle is not None:
+        # 「もう一度見たい!アニメ 第9話「作品名」」のように放送枠除去後に話数+引用作品名だけが残る場合。
+        display_title = subtitle.strip(' 　・:-(（')
+        subtitle = None
 
     # BS 日テレ 4K の「ヘルモード ...～2 17」のように、閉じ波線と末尾話数の間へ
     ## クール番号を挿入する表記だけを補正する。通常の「作品2 17」は作品名の数字を保持する。
