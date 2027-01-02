@@ -118,6 +118,7 @@ export interface IJikkyoWebSocketInfo {
     nicolive_watch_session_url: string | null;
     nicolive_watch_session_error: string | null;
     comment_session_url: string | null;
+    additional_comment_session_urls?: string[];
     is_nxjikkyo_exclusive: boolean;
 }
 

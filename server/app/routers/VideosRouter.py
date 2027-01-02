@@ -41,6 +41,7 @@ from app.metadata.SeriesIndexer import NormalizeSeriesTitle, ParseSeriesTitle
 from app.metadata.ThumbnailGenerator import ThumbnailGenerator
 from app.metadata.TSInfoAnalyzer import TSInfoAnalyzer
 from app.models.Capture import Capture, CaptureFile, CaptureProgram
+from app.models.Channel import Channel
 from app.models.RecordedProgram import RecordedProgram
 from app.models.User import User
 from app.routers.UsersRouter import GetCurrentAdminUser
@@ -50,7 +51,6 @@ from app.streams.RecordingPlaybackTracker import (
 )
 from app.utils.DisconnectAwareFileResponse import DisconnectAwareFileResponse
 from app.utils.GGuide import GetRecordedGGuideImagePath
-from app.utils.JikkyoClient import JikkyoClient
 from app.utils.RecordedWebVTTSidecar import RecordedWebVTTSidecar
 from app.utils.TSInformation import TSInformation
 
@@ -1689,11 +1689,7 @@ async def VideoJikkyoCommentsAPI(
             jikkyo_end_time = min(datetime.now(tz=JST), recorded_program.end_time)
 
         # ニコニコ実況 過去ログ API から一致する過去ログコメントを取得して返す
-        jikkyo_client = JikkyoClient(
-            recorded_program.channel.network_id,
-            recorded_program.channel.service_id,
-            program_title = recorded_program.title,
-        )
+        jikkyo_client = await Channel.getRecordedJikkyoClient(recorded_program)
         jikkyo_comments = await jikkyo_client.fetchJikkyoComments(
             recorded_program.recorded_video.recording_start_time,
             jikkyo_end_time,

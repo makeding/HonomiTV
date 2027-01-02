@@ -1,6 +1,7 @@
 
 import { throttle } from '@github/mini-throttle';
 import DPlayer, { DPlayerType } from 'dplayer';
+import { watch } from 'vue';
 
 import Channels from '@/services/Channels';
 import PlayerManager from '@/services/player/PlayerManager';
@@ -28,6 +29,18 @@ interface IWatchSessionInfo {
     message_server_url?: string;
     thread_id?: string;
     your_post_key?: string;
+    additional_comment_session_urls?: string[];
+}
+
+interface IAdditionalCommentSession {
+    socket: WebSocket | null;
+    abort_controller: AbortController;
+}
+
+interface IInitialCommentEntry {
+    timestamp: number;
+    order: number;
+    data: ICommentData;
 }
 
 
@@ -48,6 +61,23 @@ class LiveCommentManager implements PlayerManager {
 
     // コメントセッションの WebSocket のインスタンス
     private comment_session: WebSocket | null = null;
+
+    // 同時放送の他局から追加でコメントを受信する WebSocket セッション群 (URL ごとに管理)
+    private additional_comment_sessions: Map<string, IAdditionalCommentSession> = new Map();
+
+    // 現在の主セッションに対応する WebSocket URL (番組切り替わり時の差分判定に利用)
+    private active_watch_session_url: string | null = null;
+    private active_comment_session_url: string | null = null;
+
+    // 複数局のコメントを結合しても DynamicScroller の key (id) が衝突しないように振る連番
+    private next_comment_id = 1;
+
+    // 全コメントセッションで共有するライブコメント送信用バッファとスロットル関数
+    private live_comments_buffer: ICommentData[] = [];
+    private emit_live_comments: (() => void) | null = null;
+
+    // 番組切り替わりを監視して同時放送の結合先を追従するための watcher 解除関数
+    private program_watch_stop_handle: (() => void) | null = null;
 
     // vpos を計算する基準となる時刻のタイムスタンプ
     private vpos_base_timestamp: number = 0;
@@ -84,6 +114,10 @@ class LiveCommentManager implements PlayerManager {
      */
     private isDestroyed(): boolean {
         return this.destroyed;
+    }
+
+    private isReconnecting(): boolean {
+        return this.reconnecting;
     }
 
 
@@ -132,6 +166,9 @@ class LiveCommentManager implements PlayerManager {
         if (this.isDestroyed() === true) {
             return;
         }
+
+        // 番組切り替わりに合わせて同時放送の追加コメント接続や実況先の変化へ追従する
+        this.startProgramWatcher();
 
         // 視聴セッションを初期化
         const watch_session_info = await this.initWatchSession();
@@ -202,11 +239,21 @@ class LiveCommentManager implements PlayerManager {
         }
         // チャンネルに対応するニコニコ実況チャンネルが存在しない場合
         if (websocket_info.watch_session_url === null) {
+            this.active_watch_session_url = null;
+            this.active_comment_session_url = null;
             return {
                 is_success: false,
                 detail: 'このチャンネルはニコニコ実況に対応していません。',
             };
         }
+
+        // 主セッションの接続先と同時放送の追加受信先を記録する
+        this.active_watch_session_url = websocket_info.watch_session_url;
+        this.active_comment_session_url = websocket_info.comment_session_url;
+        const additional_comment_session_urls = Array.from(new Set(
+            (websocket_info.additional_comment_session_urls ?? [])
+                .filter((url) => url !== websocket_info.comment_session_url),
+        ));
 
         // ニコニコ生放送と NX-Jikkyo のどちらの視聴セッションに接続するかを決定
         // デフォルト: NX-Jikkyo の視聴セッションに接続する
@@ -480,6 +527,10 @@ class LiveCommentManager implements PlayerManager {
                         thread_id: message.data.threadId,
                         // メッセージサーバーから受信するコメント (chat メッセージ) に yourpost フラグを付けるためのキー
                         your_post_key: (message.data.yourPostKey ? message.data.yourPostKey : null),
+                        // 同時放送の他局コメント受信用 WebSocket URL 一覧
+                        additional_comment_session_urls: additional_comment_session_urls.filter(
+                            (url) => url !== message.data.messageServer.uri,
+                        ),
                     });
 
                 // 2024/08/05 以降のニコニコ生放送では room メッセージの代わりに messageServer メッセージが送信されてくる
@@ -511,10 +562,107 @@ class LiveCommentManager implements PlayerManager {
                         // ニコニコ実況から NX-Jikkyo にインポートされたコメントのユーザー ID には nicolive: の Prefix が付与される仕様を利用し、
                         // ハッシュ化された匿名ユーザー ID から NX-Jikkyo 上で使える threadkey を算出している
                         your_post_key: `nicolive:${hashed_user_id}`,
+                        // 同時放送の他局コメント受信用 WebSocket URL 一覧
+                        additional_comment_session_urls: additional_comment_session_urls,
                     });
                 }
             }, { signal: this.abort_controller.signal });
         });
+    }
+
+
+    /**
+     * 受信した chat パケットを検証・変換し、初期コメントまたはライブ描画用に返す
+     * @param comment WebSocket から受信した chat オブジェクト
+     * @param is_initial_phase 初回過去コメント受信中かどうか
+     * @returns 整形済みコメント情報、または除外時は null
+     */
+    private parseIncomingChat(
+        comment: any,
+        is_initial_phase: boolean,
+    ): {
+            comment_data: ICommentData;
+            color: string;
+            position: 'top' | 'right' | 'bottom';
+            size: 'big' | 'medium' | 'small';
+            timestamp: number;
+        } | null {
+        const user_store = useUserStore();
+        const user_id = typeof comment?.user_id === 'string' ? comment.user_id : '';
+
+        // コメントデータが不正な場合 or 自分が投稿したコメントの場合は弾く
+        // ただし初期コメント受信中のみ、自分が投稿したコメントであっても通常コメント同様に続行する
+        // yourpost キーが設定されているコメントだけでなく、非匿名コメントにおいてニコニコユーザー ID が一致するコメントも弾く
+        // ニコニコ実況に投稿された非匿名コメントのユーザー ID は nicolive:1234567 のような形式で送信されてくる
+        if ((comment === undefined || comment.content === undefined || comment.content === '') ||
+            (comment.yourpost && comment.yourpost === 1 && is_initial_phase === false) ||
+            (user_store.user?.niconico_user_id?.toString() === user_id.replace('nicolive:', ''))) {
+            return null;
+        }
+
+        // コメントコマンドをパース
+        const { color, position, size } = CommentUtils.parseCommentCommand(comment.mail);
+
+        // ミュート対象のコメントかどうかを判定し、もしそうならここで弾く
+        if (CommentUtils.isMutedComment(comment.content, user_id, color, position, size, comment.premium ?? null)) {
+            return null;
+        }
+
+        const comment_data: ICommentData = {
+            id: this.next_comment_id++,
+            text: comment.content,
+            time: Utils.apply28HourClock(dayjs(comment.date * 1000).format('HH:mm:ss')),
+            playback_position: this.player.video.currentTime,
+            user_id: user_id,
+            premium: comment.premium ?? null,
+            my_post: false,
+        };
+        const timestamp = (Number(comment.date) || 0) * 1_000_000 + (Number(comment.date_usec) || 0);
+        return { comment_data, color, position, size, timestamp };
+    }
+
+
+    /**
+     * ライブ受信コメントを配信遅延に合わせてコメントリストとプレイヤーへ描画する
+     */
+    private async dispatchLiveComment(
+        parsed: {
+            comment_data: ICommentData;
+            color: string;
+            position: 'top' | 'right' | 'bottom';
+            size: 'big' | 'medium' | 'small';
+        },
+        signal: AbortSignal,
+    ): Promise<void> {
+        // 配信で発生する遅延分待ってから
+        // おおよその遅延時間は video.buffered.end(0) - video.currentTime で取得できる
+        let buffered_end = 0;
+        if (this.player.video.buffered.length >= 1) {
+            buffered_end = this.player.video.buffered.end(0);
+        }
+        const comment_delay_time = Math.max(buffered_end - this.player.video.currentTime, 0);
+        if (Utils.isSafari() === false) {
+            console.debug(`[LiveCommentManager][CommentSession] Delay: ${comment_delay_time} sec.`);
+        }
+        await Utils.sleep(comment_delay_time);
+        if (this.destroyed === true || signal.aborted === true) {
+            return;
+        }
+
+        // コメントを一時バッファに格納し、スロットルを設定してイベントリスナーに送信する
+        // コメントの受信間隔が 333ms 以上あれば、今回のコールバックで取得したコメントがダイレクトにイベントリスナーに送信される
+        this.live_comments_buffer.push(parsed.comment_data);
+        this.emit_live_comments?.();
+
+        // プレイヤーにコメントを描画する (映像再生時のみ)
+        if (this.player.video.paused === false) {
+            this.player.danmaku!.draw({
+                text: parsed.comment_data.text,
+                color: parsed.color,
+                type: parsed.position,
+                size: parsed.size,
+            });
+        }
     }
 
 
@@ -524,19 +672,82 @@ class LiveCommentManager implements PlayerManager {
      */
     private initCommentSession(comment_session_info: IWatchSessionInfo): void {
         const player_store = usePlayerStore();
-        const user_store = useUserStore();
+        const additional_urls = comment_session_info.additional_comment_session_urls ?? [];
 
-        // 初回接続時に一括で送信されてくる過去コメントを受信し終えるまで格納するバッファ
-        const initial_comments_buffer: ICommentData[] = [];
+        // 初回接続時に一括で送信されてくる過去コメントを、主・追加セッション横断で時刻順にまとめるバッファ
+        const initial_comments_entries: IInitialCommentEntry[] = [];
+        let initial_comment_order = 0;
+        const pending_initial_sources = new Set<string>(['primary', ...additional_urls]);
+        let initial_comments_flushed = false;
+        let initial_flush_timeout_id: number | null = null;
 
-        // 初回接続時に一括で送信されてくる過去コメントを受信し終えたかどうかのフラグ
-        let initial_comments_received = false;
-
-        // 受信したコメントを一時的に格納するバッファ (スロットル用)
-        const comments_buffer: ICommentData[] = [];
+        // 初回接続時に一括で送信されてくる過去コメントを主セッションが受信し終えたかどうかのフラグ
+        let primary_initial_comments_received = false;
 
         // コメントセッション WebSocket を開く
         const current_abort_signal = this.abort_controller.signal;
+        this.live_comments_buffer = [];
+
+        // 受信したコメントをイベントリスナーに送信する関数
+        // スロットルを設定し、333ms 未満の間隔でイベントが発火しないようにする
+        this.emit_live_comments = throttle(() => {
+            if (Utils.isSafari() === false) {
+                console.debug('[LiveCommentManager][CommentSession] Comments buffer length:', this.live_comments_buffer.length);
+            }
+            if (this.destroyed === false && current_abort_signal.aborted === false) {  // まだ破棄・切断されていない場合のみイベントを発火
+                player_store.event_emitter.emit('CommentReceived', {
+                    is_initial_comments: false,
+                    comments: [...this.live_comments_buffer],
+                });
+            }
+            // バッファを空にする
+            this.live_comments_buffer.length = 0;
+        }, 333);
+
+        const flush_initial_comments = () => {
+            if (initial_comments_flushed === true) {
+                return;
+            }
+            initial_comments_flushed = true;
+            if (initial_flush_timeout_id !== null) {
+                window.clearTimeout(initial_flush_timeout_id);
+                initial_flush_timeout_id = null;
+            }
+            if (this.destroyed === true || current_abort_signal.aborted === true) {
+                return;
+            }
+            const sorted_comments = additional_urls.length > 0
+                ? [...initial_comments_entries]
+                    .sort((a, b) => a.timestamp - b.timestamp || a.order - b.order)
+                    .slice(-100)
+                    .map((entry) => entry.data)
+                : initial_comments_entries.map((entry) => entry.data);
+            player_store.event_emitter.emit('CommentReceived', {
+                is_initial_comments: true,
+                comments: sorted_comments,
+            });
+        };
+
+        const mark_initial_source_complete = (source: string) => {
+            pending_initial_sources.delete(source);
+            if (pending_initial_sources.size === 0) {
+                flush_initial_comments();
+            } else if (source === 'primary' && initial_comments_flushed === false && initial_flush_timeout_id === null) {
+                // 追加セッションが遅延・失敗しても主セッションの初回表示を止めないよう短い猶予で確定する
+                initial_flush_timeout_id = window.setTimeout(() => {
+                    initial_flush_timeout_id = null;
+                    flush_initial_comments();
+                }, 1500);
+            }
+        };
+
+        current_abort_signal.addEventListener('abort', () => {
+            if (initial_flush_timeout_id !== null) {
+                window.clearTimeout(initial_flush_timeout_id);
+                initial_flush_timeout_id = null;
+            }
+        }, { once: true });
+
         this.comment_session = new WebSocket(comment_session_info.message_server_url!);
 
         // コメントセッション WebSocket を開いたとき
@@ -586,22 +797,6 @@ class LiveCommentManager implements PlayerManager {
         // error イベントでも処理すると、1回の切断で切断の通知が2回表示され、reconnect() も2回呼ばれる
         this.comment_session.addEventListener('close', on_close, { signal: current_abort_signal });
 
-        // 受信したコメントをイベントリスナーに送信する関数
-        // スロットルを設定し、333ms 未満の間隔でイベントが発火しないようにする
-        const emit_comments = throttle(() => {
-            if (Utils.isSafari() === false) {
-                console.debug('[LiveCommentManager][CommentSession] Comments buffer length:', comments_buffer.length);
-            }
-            if (this.destroyed === false && current_abort_signal.aborted === false) {  // まだ破棄・切断されていない場合のみイベントを発火
-                player_store.event_emitter.emit('CommentReceived', {
-                    is_initial_comments: false,
-                    comments: comments_buffer,
-                });
-            }
-            // バッファを空にする
-            comments_buffer.length = 0;
-        }, 333);
-
         // コメントセッション WebSocket からメッセージを受信したとき
         this.comment_session.addEventListener('message', async (event) => {
 
@@ -620,91 +815,274 @@ class LiveCommentManager implements PlayerManager {
             // rf:0 が送られてきたら初回接続時に一括で送信されてくる過去コメントの受信は完了している
             // この時点で初期コメントを一気にイベントリスナーに送信する
             if (message.ping !== undefined && message.ping.content === 'rf:0') {
-                initial_comments_received = true;
+                primary_initial_comments_received = true;
 
                 // コメントサーバーに正常に接続できたので、再接続を試みた回数をリセットする
                 // 以降に接続が切断された場合は、再び切断や再接続の通知が表示される
                 this.reconnect_count = 0;
 
-                if (this.destroyed === false && current_abort_signal.aborted === false) {  // まだ破棄・切断されていない場合のみイベントを発火
-                    player_store.event_emitter.emit('CommentReceived', {
-                        is_initial_comments: true,
-                        comments: initial_comments_buffer,
-                    });
-                }
+                mark_initial_source_complete('primary');
                 return;
             }
 
-            // コメントデータを取得
-            const comment = message.chat;
-
-            // コメントデータが不正な場合 or 自分が投稿したコメントの場合は弾く
-            // ただし初期コメント受信中のみ、自分が投稿したコメントであっても通常コメント同様に続行する
-            // yourpost キーが設定されているコメントだけでなく、非匿名コメントにおいてニコニコユーザー ID が一致するコメントも弾く
-            // ニコニコ実況に投稿された非匿名コメントのユーザー ID は nicolive:1234567 のような形式で送信されてくる
-            if ((comment === undefined || comment.content === undefined || comment.content === '') ||
-                (comment.yourpost && comment.yourpost === 1 && initial_comments_received === true) ||
-                (user_store.user?.niconico_user_id?.toString() === comment.user_id.replace('nicolive:', ''))) {
+            const parsed = this.parseIncomingChat(message.chat, primary_initial_comments_received === false);
+            if (parsed === null) {
                 return;
             }
-
-            // コメントコマンドをパース
-            const { color, position, size } = CommentUtils.parseCommentCommand(comment.mail);
-
-            // ミュート対象のコメントかどうかを判定し、もしそうならここで弾く
-            if (CommentUtils.isMutedComment(comment.content, comment.user_id, color, position, size, comment.premium ?? null)) {
-                return;
-            }
-
-            // コメントリストへ追加するオブジェクト
-            const comment_data: ICommentData = {
-                id: comment.no,
-                text: comment.content,
-                time: Utils.apply28HourClock(dayjs(comment.date * 1000).format('HH:mm:ss')),
-                playback_position: this.player.video.currentTime,
-                user_id: comment.user_id,
-                premium: comment.premium ?? null,
-                my_post: false,
-            };
 
             // もしまだ初期コメントを受信し終えていないなら、バッファに格納して終了
             // 初期コメントはプレイヤーには描画しないため問題ない
-            if (initial_comments_received === false) {
-                initial_comments_buffer.push(comment_data);
-                return;
-            }
-
-            // 配信で発生する遅延分待ってから
-            // おおよその遅延時間は video.buffered.end(0) - video.currentTime で取得できる
-            let buffered_end = 0;
-            if (this.player.video.buffered.length >= 1) {
-                buffered_end = this.player.video.buffered.end(0);
-            }
-            const comment_delay_time = Math.max(buffered_end - this.player.video.currentTime, 0);
-            if (Utils.isSafari() === false) {
-                console.debug(`[LiveCommentManager][CommentSession] Delay: ${comment_delay_time} sec.`);
-            }
-            await Utils.sleep(comment_delay_time);
-            if (this.destroyed === true || current_abort_signal.aborted === true) {
-                return;
-            }
-
-            // コメントを一時バッファに格納し、スロットルを設定してイベントリスナーに送信する
-            // コメントの受信間隔が 333ms 以上あれば、今回のコールバックで取得したコメントがダイレクトにイベントリスナーに送信される
-            comments_buffer.push(comment_data);
-            emit_comments();
-
-            // プレイヤーにコメントを描画する (映像再生時のみ)
-            if (this.player.video.paused === false) {
-                this.player.danmaku!.draw({
-                    text: comment.content,
-                    color: color,
-                    type: position,
-                    size: size,
+            if (primary_initial_comments_received === false) {
+                initial_comments_entries.push({
+                    timestamp: parsed.timestamp,
+                    order: initial_comment_order++,
+                    data: parsed.comment_data,
                 });
+                return;
             }
+
+            await this.dispatchLiveComment(parsed, current_abort_signal);
 
         }, { signal: current_abort_signal });
+
+        // 同時放送の追加コメントセッションを開く
+        for (const additional_url of additional_urls) {
+            this.openAdditionalCommentSession(additional_url, {
+                include_initial: true,
+                on_initial_comment: (timestamp, data) => {
+                    if (initial_comments_flushed === false) {
+                        initial_comments_entries.push({
+                            timestamp: timestamp,
+                            order: initial_comment_order++,
+                            data: data,
+                        });
+                    }
+                },
+                on_initial_complete: () => {
+                    mark_initial_source_complete(additional_url);
+                },
+            });
+        }
+    }
+
+
+    /**
+     * 同時放送の他局コメントを受信する追加 WebSocket セッションを開く
+     */
+    private openAdditionalCommentSession(
+        url: string,
+        options: {
+            include_initial: boolean;
+            on_initial_comment?: (timestamp: number, data: ICommentData) => void;
+            on_initial_complete?: () => void;
+        },
+    ): void {
+        if (this.destroyed === true || this.additional_comment_sessions.has(url) === true) {
+            return;
+        }
+
+        const session_abort_controller = new AbortController();
+        const session_signal = session_abort_controller.signal;
+        const root_signal = this.abort_controller.signal;
+        const on_root_abort = () => session_abort_controller.abort();
+        root_signal.addEventListener('abort', on_root_abort, { once: true });
+        session_signal.addEventListener('abort', () => {
+            root_signal.removeEventListener('abort', on_root_abort);
+        }, { once: true });
+
+        const session: IAdditionalCommentSession = {
+            socket: null,
+            abort_controller: session_abort_controller,
+        };
+        this.additional_comment_sessions.set(url, session);
+
+        const connect = (include_initial: boolean) => {
+            if (this.destroyed === true || session_signal.aborted === true) {
+                return;
+            }
+            let initial_received = false;
+            let initial_notified = false;
+            const notify_initial_complete = () => {
+                if (initial_notified === false) {
+                    initial_notified = true;
+                    options.on_initial_complete?.();
+                }
+            };
+
+            const socket = new WebSocket(url);
+            session.socket = socket;
+
+            socket.addEventListener('open', () => {
+                if (session.socket !== socket || session_signal.aborted === true) return;
+                socket.send(JSON.stringify([
+                    {ping: {content: 'rs:0'}},
+                    {ping: {content: 'ps:0'}},
+                    {
+                        thread: {
+                            version: '20061206',
+                            thread: '',
+                            threadkey: null,
+                            user_id: '',
+                            res_from: include_initial ? -100 : 0,
+                        }
+                    },
+                    {ping: {content: 'pf:0'}},
+                    {ping: {content: 'rf:0'}},
+                ]));
+            }, { signal: session_signal });
+
+            socket.addEventListener('close', async (event: CloseEvent) => {
+                notify_initial_complete();
+                console.warn(`[LiveCommentManager][AdditionalCommentSession] Connection closed (${url}, Code: ${event.code})`);
+                await Utils.sleep(3);
+                if (this.destroyed === true || session_signal.aborted === true) {
+                    return;
+                }
+                if (this.additional_comment_sessions.get(url) !== session) {
+                    return;
+                }
+                // 追加セッションのみの再接続時は過去コメントを再送させず、以降のライブコメントだけを受信する
+                connect(false);
+            }, { signal: session_signal });
+
+            socket.addEventListener('message', async (event) => {
+                const message = JSON.parse(event.data);
+
+                if (message.thread !== undefined && message.thread.resultcode !== 0) {
+                    console.warn(`[LiveCommentManager][AdditionalCommentSession] Connection failed (${url}, Code: ${message.thread.resultcode})`);
+                    notify_initial_complete();
+                    return;
+                }
+
+                if (message.ping !== undefined && message.ping.content === 'rf:0') {
+                    initial_received = true;
+                    notify_initial_complete();
+                    return;
+                }
+
+                const parsed = this.parseIncomingChat(message.chat, initial_received === false);
+                if (parsed === null) {
+                    return;
+                }
+
+                if (initial_received === false) {
+                    if (include_initial === true) {
+                        options.on_initial_comment?.(parsed.timestamp, parsed.comment_data);
+                    }
+                    return;
+                }
+
+                await this.dispatchLiveComment(parsed, session_signal);
+            }, { signal: session_signal });
+        };
+
+        connect(options.include_initial);
+    }
+
+
+    /**
+     * 指定した追加コメントセッションを閉じて管理マップから削除する
+     */
+    private closeAdditionalCommentSession(url: string): void {
+        const session = this.additional_comment_sessions.get(url);
+        if (session === undefined) {
+            return;
+        }
+        this.additional_comment_sessions.delete(url);
+        session.abort_controller.abort();
+        if (session.socket !== null) {
+            session.socket.close();
+            session.socket = null;
+        }
+    }
+
+
+    /**
+     * 番組切り替わりを監視し、同時放送の開始・終了に合わせて追加コメント接続を更新する
+     */
+    private startProgramWatcher(): void {
+        this.stopProgramWatcher();
+        const channels_store = useChannelsStore();
+        this.program_watch_stop_handle = watch(
+            () => {
+                const program = channels_store.channel.current.program_present;
+                return program ? `${program.id}:${program.title}:${program.start_time}` : null;
+            },
+            () => {
+                void this.refreshForProgramChange();
+            },
+        );
+    }
+
+
+    /**
+     * 番組切り替わり監視を解除する
+     */
+    private stopProgramWatcher(): void {
+        if (this.program_watch_stop_handle !== null) {
+            this.program_watch_stop_handle();
+            this.program_watch_stop_handle = null;
+        }
+    }
+
+
+    /**
+     * 番組切り替わり時に最新の WebSocket 情報を再確認し、追加コメント接続の差分または主セッション切り替えを反映する
+     */
+    private async refreshForProgramChange(): Promise<void> {
+        if (this.destroyed === true || this.reconnecting === true) {
+            return;
+        }
+        const channels_store = useChannelsStore();
+        const channel_id = channels_store.channel.current.id;
+        if (channel_id === 'NID0-SID0') {
+            return;
+        }
+
+        const websocket_info = await Channels.fetchWebSocketInfo(channel_id);
+        if (this.isDestroyed() === true || this.isReconnecting() === true || websocket_info === null) {
+            return;
+        }
+
+        // 主チャンネルの接続先が変わった場合 (紅白の開始・終了など) はセッション全体を再初期化する
+        if (websocket_info.watch_session_url !== this.active_watch_session_url ||
+            websocket_info.comment_session_url !== this.active_comment_session_url) {
+            this.closeSessions();
+            if (websocket_info.watch_session_url === null) {
+                usePlayerStore().live_comment_init_failed_message = 'このチャンネルはニコニコ実況に対応していません。';
+                return;
+            }
+            const watch_session_info = await this.initWatchSession();
+            if (this.isDestroyed() === true || watch_session_info.is_cancelled === true) {
+                return;
+            }
+            if (watch_session_info.is_success === false) {
+                usePlayerStore().live_comment_init_failed_message = watch_session_info.detail;
+                return;
+            }
+            this.initCommentSession(watch_session_info);
+            return;
+        }
+
+        // 主セッションは維持したまま、同時放送の追加コメントセッションだけを差分同期する
+        const desired_urls = new Set(
+            (websocket_info.additional_comment_session_urls ?? [])
+                .filter((url) => url !== this.active_comment_session_url),
+        );
+        for (const existing_url of Array.from(this.additional_comment_sessions.keys())) {
+            if (desired_urls.has(existing_url) === false) {
+                console.log(`[LiveCommentManager][AdditionalCommentSession] Closing ${existing_url} (simulcast ended).`);
+                this.closeAdditionalCommentSession(existing_url);
+            }
+        }
+        if (this.comment_session !== null) {
+            for (const desired_url of desired_urls) {
+                if (this.additional_comment_sessions.has(desired_url) === false) {
+                    console.log(`[LiveCommentManager][AdditionalCommentSession] Connecting to ${desired_url} (simulcast started).`);
+                    this.openAdditionalCommentSession(desired_url, { include_initial: false });
+                }
+            }
+        }
     }
 
 
@@ -812,7 +1190,7 @@ class LiveCommentManager implements PlayerManager {
                     // 送信したコメントを整形してコメントリストに送信
                     player_store.event_emitter.emit('CommentSendCompleted', {
                         comment: {
-                            id: Utils.time(),  // ID は取得できないので現在の時間をユニークな ID として利用する
+                            id: this.next_comment_id++,  // 受信コメントと衝突しないユニーク ID を割り当てる
                             text: options.data.text,  // コメント本文
                             time: Utils.apply28HourClock(dayjs().format('HH:mm:ss')),  // 現在時刻
                             playback_position: this.player.video.currentTime,  // 現在の再生位置
@@ -948,6 +1326,15 @@ class LiveCommentManager implements PlayerManager {
             this.comment_session = null;  // null に戻す
         }
 
+        // 同時放送の追加コメントセッションをすべて閉じる
+        for (const url of Array.from(this.additional_comment_sessions.keys())) {
+            this.closeAdditionalCommentSession(url);
+        }
+        this.live_comments_buffer = [];
+        this.emit_live_comments = null;
+        this.active_watch_session_url = null;
+        this.active_comment_session_url = null;
+
         // 座席保持用のタイマーをクリア
         if (this.keep_seat_interval_id !== null) {
             window.clearInterval(this.keep_seat_interval_id);
@@ -967,6 +1354,9 @@ class LiveCommentManager implements PlayerManager {
 
         // 破棄済みかどうかのフラグを先に立て、進行中の初期化や再接続を中断させる
         this.destroyed = true;
+
+        // 番組切り替わり監視を解除する
+        this.stopProgramWatcher();
 
         // セッションと付随するリソースを閉じる
         this.closeSessions();

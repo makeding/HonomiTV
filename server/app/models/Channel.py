@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import httpx2 as httpx
@@ -26,6 +26,7 @@ from app.utils.TSInformation import TSInformation
 
 if TYPE_CHECKING:
     from app.models.Program import Program
+    from app.models.RecordedProgram import RecordedProgram
 
 
 # すでに閉局済みの BS チャンネルの service_id
@@ -665,32 +666,176 @@ class Channel(TortoiseModel):
         return (program_present, program_following)
 
 
-    async def getLiveJikkyoClient(self) -> JikkyoClient:
+    async def getLiveJikkyoClient(self, now: datetime | None = None) -> JikkyoClient:
         """
         ライブのコメント送受信と実況勢いに共通の実況先を取得する。
 
         Args:
-            なし
+            now (datetime | None): 参照する現在時刻 (省略時は現在の JST 時刻)
 
         Returns:
             JikkyoClient: 現在の放送に対応する実況クライアント
         """
+
+        current_time = now if now is not None else datetime.now(JST)
 
         # 紅白の同時放送がある局だけ、番組の切り替わりに合わせて現在の番組名を参照する。
         program_title = None
         if (self.network_id, self.service_id) in JikkyoClient.KOUHAKU_SERVICES:
             from app.models.Program import Program
 
-            now = datetime.now(JST)
             program = await Program.filter(
                 channel_id = self.id,
-                start_time__lte = now,
-                end_time__gt = now,
+                start_time__lte = current_time,
+                end_time__gt = current_time,
             ).order_by('-start_time').only('title').first()
             if program is not None:
                 program_title = program.title
 
-        return JikkyoClient(self.network_id, self.service_id, program_title=program_title)
+        # TOKYO MX / BS11 / サンテレビで同一 EPG の同時放送を行っている場合は、他局の実況も合算対象に含める。
+        additional_jikkyo_ids: list[str] = []
+        base_jikkyo_id = JikkyoClient.getBaseJikkyoChannelID(self.network_id, self.service_id)
+        if base_jikkyo_id in JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS:
+            from app.models.Program import Program
+
+            current_program = await Program.filter(
+                channel_id = self.id,
+                start_time__lte = current_time,
+                end_time__gt = current_time,
+            ).order_by('-start_time').only('title', 'genres', 'description', 'start_time', 'end_time').first()
+            if current_program is not None:
+                peer_channels = await Channel.filter(is_watchable=True).only('id', 'network_id', 'service_id')
+                peer_jikkyo_by_channel_id: dict[str, str] = {}
+                for peer_channel in peer_channels:
+                    if peer_channel.id == self.id:
+                        continue
+                    peer_jikkyo_id = JikkyoClient.getBaseJikkyoChannelID(peer_channel.network_id, peer_channel.service_id)
+                    if peer_jikkyo_id in JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS and peer_jikkyo_id != base_jikkyo_id:
+                        peer_jikkyo_by_channel_id[peer_channel.id] = peer_jikkyo_id
+
+                if peer_jikkyo_by_channel_id:
+                    peer_programs = await Program.filter(
+                        channel_id__in = list(peer_jikkyo_by_channel_id.keys()),
+                        start_time__lte = current_time,
+                        end_time__gt = current_time,
+                    ).order_by('-start_time').only('channel_id', 'title', 'genres', 'description', 'start_time', 'end_time')
+                    matched_jikkyo_ids: set[str] = set()
+                    seen_channel_ids: set[str] = set()
+                    for peer_program in peer_programs:
+                        if peer_program.channel_id in seen_channel_ids:
+                            continue
+                        seen_channel_ids.add(peer_program.channel_id)
+                        if JikkyoClient.isSameSimulcastProgram(current_program, peer_program):
+                            matched_jikkyo_ids.add(peer_jikkyo_by_channel_id[peer_program.channel_id])
+                    additional_jikkyo_ids = [
+                        jikkyo_id
+                        for jikkyo_id in JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS
+                        if jikkyo_id in matched_jikkyo_ids
+                    ]
+
+        return JikkyoClient(
+            self.network_id,
+            self.service_id,
+            program_title = program_title,
+            additional_jikkyo_ids = additional_jikkyo_ids,
+        )
+
+
+    @classmethod
+    async def getRecordedJikkyoClient(cls, recorded_program: RecordedProgram) -> JikkyoClient:
+        """
+        録画番組の過去ログ取得に使う実況クライアントを取得する。
+        TOKYO MX / BS11 / サンテレビの録画で、同時刻の他局 EPG または他局録画に同一番組がある場合は合算対象に含める。
+
+        Args:
+            recorded_program (RecordedProgram): チャンネル情報をロード済みの録画番組
+
+        Returns:
+            JikkyoClient: 録画番組に対応する実況クライアント
+        """
+
+        assert recorded_program.channel is not None
+        channel = recorded_program.channel
+
+        additional_jikkyo_ids: list[str] = []
+        base_jikkyo_id = JikkyoClient.getBaseJikkyoChannelID(channel.network_id, channel.service_id)
+        if base_jikkyo_id in JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS:
+            from app.models.JikkyoSimulcastProgram import JikkyoSimulcastProgram
+            from app.models.Program import Program
+            from app.models.RecordedProgram import (
+                RecordedProgram as RecordedProgramModel,
+            )
+
+            tolerance = timedelta(seconds=JikkyoClient.SIMULCAST_START_TIME_TOLERANCE_SECONDS)
+            start_min = recorded_program.start_time - tolerance
+            start_max = recorded_program.start_time + tolerance
+            matched_jikkyo_ids: set[str] = set()
+
+            # 1. EPG 入庫時に永続化しておいた同時放送履歴から照合する (放送終了から 12 時間以上経った旧録画にも対応)
+            persisted_simulcast_programs = await JikkyoSimulcastProgram.filter(
+                start_time__gte = start_min,
+                start_time__lte = start_max,
+            ).only('jikkyo_id', 'title', 'genres', 'description', 'start_time', 'end_time', 'merged_jikkyo_ids')
+            for persisted_program in persisted_simulcast_programs:
+                if JikkyoClient.isSameSimulcastProgram(recorded_program, persisted_program):
+                    for candidate_jikkyo_id in persisted_program.merged_jikkyo_ids:
+                        if (
+                            candidate_jikkyo_id != base_jikkyo_id
+                            and candidate_jikkyo_id in JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS
+                        ):
+                            matched_jikkyo_ids.add(candidate_jikkyo_id)
+                    if (
+                        persisted_program.jikkyo_id != base_jikkyo_id
+                        and persisted_program.jikkyo_id in JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS
+                    ):
+                        matched_jikkyo_ids.add(persisted_program.jikkyo_id)
+
+            # 2. 未同期の直近 EPG (programs) や他局同時録画 (recorded_programs) からも補完する
+            if len(matched_jikkyo_ids) < len(JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS) - 1:
+                peer_channels = await cls.all().only('id', 'network_id', 'service_id')
+                peer_jikkyo_by_channel_id: dict[str, str] = {}
+                for peer_channel in peer_channels:
+                    if peer_channel.id == channel.id:
+                        continue
+                    peer_jikkyo_id = JikkyoClient.getBaseJikkyoChannelID(peer_channel.network_id, peer_channel.service_id)
+                    if peer_jikkyo_id in JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS and peer_jikkyo_id != base_jikkyo_id:
+                        peer_jikkyo_by_channel_id[peer_channel.id] = peer_jikkyo_id
+
+                if peer_jikkyo_by_channel_id:
+                    peer_channel_ids = list(peer_jikkyo_by_channel_id.keys())
+                    peer_programs = await Program.filter(
+                        channel_id__in = peer_channel_ids,
+                        start_time__gte = start_min,
+                        start_time__lte = start_max,
+                    ).only('channel_id', 'title', 'genres', 'description', 'start_time', 'end_time')
+                    for peer_program in peer_programs:
+                        if JikkyoClient.isSameSimulcastProgram(recorded_program, peer_program):
+                            matched_jikkyo_ids.add(peer_jikkyo_by_channel_id[peer_program.channel_id])
+
+                    if len(matched_jikkyo_ids) < len(JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS) - 1:
+                        peer_recorded_programs = await RecordedProgramModel.filter(
+                            channel_id__in = peer_channel_ids,
+                            start_time__gte = start_min,
+                            start_time__lte = start_max,
+                        ).only('channel_id', 'title', 'genres', 'description', 'start_time', 'end_time')
+                        for peer_recorded_program in peer_recorded_programs:
+                            if peer_recorded_program.channel_id is None:
+                                continue
+                            if JikkyoClient.isSameSimulcastProgram(recorded_program, peer_recorded_program):
+                                matched_jikkyo_ids.add(peer_jikkyo_by_channel_id[peer_recorded_program.channel_id])
+
+            additional_jikkyo_ids = [
+                jikkyo_id
+                for jikkyo_id in JikkyoClient.SIMULCAST_MERGE_JIKKYO_IDS
+                if jikkyo_id in matched_jikkyo_ids
+            ]
+
+        return JikkyoClient(
+            channel.network_id,
+            channel.service_id,
+            program_title = recorded_program.title,
+            additional_jikkyo_ids = additional_jikkyo_ids,
+        )
 
 
     @classmethod
@@ -702,12 +847,13 @@ class Channel(TortoiseModel):
 
         # 全てのチャンネル情報を取得
         channels = await Channel.filter(is_watchable=True)
+        now = datetime.now(JST)
 
         # チャンネル情報ごとに
         for channel in channels:
 
             # 実況チャンネルのステータスを取得
-            jikkyo_client = await channel.getLiveJikkyoClient()
+            jikkyo_client = await channel.getLiveJikkyoClient(now=now)
             status = await jikkyo_client.getStatus()
 
             # ステータスが None（実況チャンネル自体が存在しないか、なんらかの問題で実況枠が存在しない）でなく、

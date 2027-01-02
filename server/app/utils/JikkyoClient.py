@@ -3,16 +3,31 @@
 # ref: https://stackoverflow.com/a/33533514/17124142
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import unicodedata
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, ClassVar, Literal, NotRequired, TypedDict, cast
+from typing import Any, ClassVar, Literal, NotRequired, Protocol, TypedDict, cast
 
 import httpx2 as httpx
 from bs4 import BeautifulSoup
+from tortoise.fields import Field as TortoiseField
 
 from app import logging, schemas
 from app.constants import API_REQUEST_HEADERS, HTTPX_CLIENT, JIKKYO_CHANNELS_PATH, JST
+from app.metadata.SeriesIndexer import (
+    GENERIC_SERIES_TITLES,
+    PROGRAM_MARK_PATTERN,
+    PROGRAM_SLOT_MARK_PATTERN,
+    PROGRAM_SLOT_PREFIX_PATTERN,
+    PROGRAM_TYPE_PREFIX_PATTERN,
+    QUOTED_SUBTITLE_PATTERN,
+    IsStrictSeriesTitlePrefix,
+    NormalizeSeriesTitle,
+    ParseSeriesTitle,
+)
 from app.models.User import User
 from app.utils import ParseDatetimeStringToJST
 
@@ -21,6 +36,21 @@ class JikkyoChannelStatus(TypedDict):
     force: int
     viewers: int
     comments: int
+
+
+class SimulcastProgramLike(Protocol):
+    """同時放送の同一番組判定に必要な EPG / 録画番組フィールド。"""
+
+    @property
+    def title(self) -> str: ...
+    @property
+    def genres(self) -> list[schemas.Genre] | TortoiseField[list[schemas.Genre]]: ...
+    @property
+    def description(self) -> str: ...
+    @property
+    def start_time(self) -> datetime: ...
+    @property
+    def end_time(self) -> datetime: ...
 
 
 class JikkyoClient:
@@ -33,6 +63,41 @@ class JikkyoClient:
 
     # 紅白歌合戦を NHK 総合と同時放送する NHK BSP4K・BS8K の (NID, SID)
     KOUHAKU_SERVICES: ClassVar[set[tuple[int, int]]] = {(11, 101), (11, 102)}
+
+    # 同一 EPG の同時放送時にコメントを合算する実況チャンネル ID グループ (TOKYO MX / BS11 / サンテレビ)
+    SIMULCAST_MERGE_JIKKYO_IDS: ClassVar[tuple[str, ...]] = ('jk9', 'jk211', 'jk13')
+
+    # 同時放送の同一番組判定における放送開始・終了時刻の許容誤差 (秒)
+    SIMULCAST_START_TIME_TOLERANCE_SECONDS: ClassVar[float] = 60.0
+    SIMULCAST_END_TIME_TOLERANCE_SECONDS: ClassVar[float] = 300.0
+
+    # 同時放送の同一番組判定から除外する汎用枠・停波枠・通販枠の正規化タイトル
+    SIMULCAST_EXCLUDED_TITLES: ClassVar[frozenset[str]] = frozenset(GENERIC_SERIES_TITLES | {
+        '番組情報がありません',
+        '放送終了',
+        '休止',
+        '停波',
+        'テレビショッピング',
+        'tvショッピング',
+        'ショッピング',
+        'お買い物情報',
+        '通販',
+        'フィラー',
+    })
+    SIMULCAST_EXCLUDED_KEYWORDS: ClassVar[tuple[str, ...]] = (
+        '番組情報がありません',
+        '放送休止',
+        '放送終了',
+        '停波',
+        'テレビショッピング',
+        'tvショッピング',
+        'お買い物情報',
+        'ショップチャンネル',
+    )
+    SIMULCAST_EXTRA_MARK_PATTERN: ClassVar[re.Pattern[str]] = re.compile(
+        r'(?:\((?:新|終|再|字|二|多|デ)\)|【(?:新|終|再|字|二|多|デ|アニメ|無料)】)',
+        flags=re.IGNORECASE,
+    )
 
     # 旧来の実況チャンネル ID とニコニコチャンネル ID のマッピング
     ## 現在アクティブ (実況可能) なニコニコ実況チャンネルがここに記載されている
@@ -111,7 +176,14 @@ class JikkyoClient:
     __jikkyo_channels_statuses: ClassVar[dict[str, JikkyoChannelStatus]] = {}
 
 
-    def __init__(self, network_id: int, service_id: int, *, program_title: str | None = None) -> None:
+    def __init__(
+        self,
+        network_id: int,
+        service_id: int,
+        *,
+        program_title: str | None = None,
+        additional_jikkyo_ids: Sequence[str] = (),
+    ) -> None:
         """
         ニコニコ実況クライアントを初期化する
 
@@ -119,6 +191,7 @@ class JikkyoClient:
             network_id (int): チャンネルのネットワーク ID
             service_id (int): チャンネルのサービス ID
             program_title (str | None): 実況対象の放送中または録画済みの番組名
+            additional_jikkyo_ids (Sequence[str]): 同時放送で追加合算する実況チャンネル ID 一覧
         """
 
         self.network_id: int = network_id
@@ -127,6 +200,23 @@ class JikkyoClient:
         # ネットワーク ID + サービス ID に対応する実況チャンネル ID (ex: jk101) を取得
         self.jikkyo_id: str | None = self.__getJikkyoChannelID(program_title)
 
+        # 同時放送の追加実況チャンネル ID を重複除去して保持する (主チャンネルが存在する場合のみ)
+        additional_ids: list[str] = []
+        if self.jikkyo_id is not None:
+            for jikkyo_id in additional_jikkyo_ids:
+                if (
+                    jikkyo_id != self.jikkyo_id
+                    and jikkyo_id in JikkyoClient.JIKKYO_CHANNEL_ID_MAP
+                    and jikkyo_id not in additional_ids
+                ):
+                    additional_ids.append(jikkyo_id)
+        self.additional_jikkyo_ids: tuple[str, ...] = tuple(additional_ids)
+        self.merged_jikkyo_ids: tuple[str, ...] = (
+            (self.jikkyo_id, *self.additional_jikkyo_ids)
+            if self.jikkyo_id is not None
+            else ()
+        )
+
         # 実況チャンネル ID に対応するニコニコチャンネル ID を取得する
         # ニコニコチャンネル ID が存在しない実況チャンネルは NX-Jikkyo にのみ存在する
         if (self.jikkyo_id in JikkyoClient.JIKKYO_CHANNEL_ID_MAP) and \
@@ -134,6 +224,185 @@ class JikkyoClient:
             self.nicochannel_id: str | None = JikkyoClient.JIKKYO_CHANNEL_ID_MAP[self.jikkyo_id]
         else:
             self.nicochannel_id: str | None = None
+
+
+    @classmethod
+    def getBaseJikkyoChannelID(cls, network_id: int, service_id: int) -> str | None:
+        """
+        番組名による例外を除き、ネットワーク ID + サービス ID に対応する基本の実況チャンネル ID を返す
+
+        Args:
+            network_id (int): チャンネルのネットワーク ID
+            service_id (int): チャンネルのサービス ID
+
+        Returns:
+            str | None: 実況チャンネル ID (対応するニコニコ実況チャンネルが存在しない場合は None)
+        """
+
+        # ネットワーク ID + サービス ID に対応する実況チャンネル ID を特定する
+        for jikkyo_channel in cls.JIKKYO_CHANNELS:
+
+            # マッチ条件が複雑すぎるので、絞り込みのための関数を定義する
+            def match() -> bool:
+
+                # jikkyo_channels.json に定義されている NID と SID
+                jikkyo_network_id = jikkyo_channel['network_id']
+                jikkyo_service_id = int(jikkyo_channel['service_id'], 0)  # 16進数の文字列を数値に変換
+
+                # NID と SID が一致する
+                # BS・CS の場合はこれだけで OK
+                if network_id == jikkyo_network_id and service_id == jikkyo_service_id:
+                    return True
+
+                # NID が地上波の ID 範囲 (0x7880 ～ 0x7fef) で、かつ jikkyo_channels.json 記載の NID が 15（地上波）であれば
+                # jikkyo_channels.json 記載の地上波の NID はなぜか 15 で固定なので、地上波で絞り込めたら後はサービス ID のみで特定する
+                if 0x7880 <= network_id <= 0x7fef and jikkyo_network_id == 15:
+
+                    # サービス ID が一致する
+                    if service_id == jikkyo_service_id:
+                        return True
+
+                    # サブチャンネル用で、jikkyo_channels.json にはサブチャンネルは定義されていないため必要
+                    # 地上波の場合はサービス ID は別チャンネルと隣合わせにならないようになっているはず
+                    # 地上波のサブチャンネルはおそらく最大3つなのでこれでカバーしきれるはず
+
+                    # 1つ前のサービス ID なら一致する
+                    # たとえば SID が 1025 (NHK総合2・東京) の場合、1つ前の 1024 (NHK総合1・東京) であれば定義があるので一致する
+                    if service_id - 1 == jikkyo_service_id:
+                        return True
+
+                    # 2つ前のサービス ID なら一致する
+                    # たとえば SID が 1034 (NHKEテレ3東京) の場合、2つ前の 1032 (NHKEテレ1東京) であれば定義があるので一致する
+                    if service_id - 2 == jikkyo_service_id:
+                        return True
+
+                # ここまでの条件に一致しなかったら False を返す
+                # CATV・SKY・BS4K は実況チャンネル/コミュニティ自体が存在しない
+                return False
+
+            # 上記の条件に一致し、かつ実況チャンネル ID が存在する場合のみ
+            # -1 は対応するニコニコ実況チャンネルが存在しないことを示す
+            if match() and jikkyo_channel['jikkyo_id'] != -1:
+                jikkyo_id = 'jk' + str(jikkyo_channel['jikkyo_id'])
+
+                # さらに対照表に存在するかをチェックする
+                # jikkyo_channels.json には現在は存在しない実況チャンネルの ID (ex: jk256) が含まれているため
+                if jikkyo_id in cls.JIKKYO_CHANNEL_ID_MAP:
+                    return jikkyo_id
+
+        # 実況チャンネル ID が取得できていなければ None を返す
+        return None
+
+
+    @classmethod
+    def _cleanSimulcastTitle(cls, title: str) -> str:
+        """
+        同時放送の比較用に、番組記号や放送枠装飾だけを取り除いたタイトルを返す
+
+        Args:
+            title (str): EPG 由来の番組タイトル
+
+        Returns:
+            str: 装飾を除去したタイトル
+        """
+
+        cleaned = unicodedata.normalize('NFKC', title).strip()
+        cleaned = PROGRAM_MARK_PATTERN.sub('', cleaned)
+        cleaned = cls.SIMULCAST_EXTRA_MARK_PATTERN.sub('', cleaned)
+        cleaned = PROGRAM_SLOT_PREFIX_PATTERN.sub('', cleaned)
+        cleaned = PROGRAM_TYPE_PREFIX_PATTERN.sub('', cleaned)
+        cleaned = PROGRAM_SLOT_MARK_PATTERN.sub('', cleaned)
+        cleaned = cleaned.strip()
+        if (cleaned.startswith('「') and cleaned.endswith('」')) or (cleaned.startswith('『') and cleaned.endswith('』')):
+            inner = cleaned[1:-1].strip()
+            if inner and not any(quote in inner for quote in ('「', '」', '『', '』')):
+                cleaned = inner
+        return cleaned
+
+
+    @classmethod
+    def _isExcludedSimulcastTitle(cls, normalized_key: str) -> bool:
+        """
+        同時放送の結合対象外とすべき汎用枠・停波枠・通販枠かどうかを返す
+
+        Args:
+            normalized_key (str): NormalizeSeriesTitle() で正規化したタイトル比較キー
+
+        Returns:
+            bool: 除外対象なら True
+        """
+
+        if len(normalized_key) < 2 or normalized_key in cls.SIMULCAST_EXCLUDED_TITLES:
+            return True
+        return any(keyword in normalized_key for keyword in cls.SIMULCAST_EXCLUDED_KEYWORDS)
+
+
+    @classmethod
+    def _isMatchingSeriesTitle(cls, title_a: str, title_b: str) -> bool:
+        """正規化済み作品名キーが同一作品を指すかを判定する。"""
+
+        return (
+            title_a == title_b
+            or IsStrictSeriesTitlePrefix(title_a, title_b)
+            or IsStrictSeriesTitlePrefix(title_b, title_a)
+        )
+
+
+    @classmethod
+    def isSameSimulcastProgram(cls, program_a: SimulcastProgramLike, program_b: SimulcastProgramLike) -> bool:
+        """
+        2つの番組が同一時間帯・同一内容の同時放送かどうかを判定する
+
+        Args:
+            program_a (SimulcastProgramLike): 比較元の番組情報
+            program_b (SimulcastProgramLike): 比較先の番組情報
+
+        Returns:
+            bool: 同時放送の同一番組なら True
+        """
+
+        # 放送開始・終了時刻がずれている場合は、遅れネットや尺違いのため同時放送として結合しない
+        start_diff = abs((program_a.start_time - program_b.start_time).total_seconds())
+        end_diff = abs((program_a.end_time - program_b.end_time).total_seconds())
+        if start_diff > cls.SIMULCAST_START_TIME_TOLERANCE_SECONDS or end_diff > cls.SIMULCAST_END_TIME_TOLERANCE_SECONDS:
+            return False
+
+        cleaned_a = cls._cleanSimulcastTitle(program_a.title)
+        cleaned_b = cls._cleanSimulcastTitle(program_b.title)
+        key_a = NormalizeSeriesTitle(cleaned_a)
+        key_b = NormalizeSeriesTitle(cleaned_b)
+        if cls._isExcludedSimulcastTitle(key_a) or cls._isExcludedSimulcastTitle(key_b):
+            return False
+
+        parsed_a = ParseSeriesTitle(cleaned_a, cast(list[schemas.Genre], program_a.genres), program_a.description)
+        parsed_b = ParseSeriesTitle(cleaned_b, cast(list[schemas.Genre], program_b.genres), program_b.description)
+
+        # 両方から話数を抽出できた場合は、作品名と話数が一致するときだけ同一とする (話数違いの誤結合を防ぐ)
+        if parsed_a is not None and parsed_b is not None:
+            if parsed_a.episode_number != parsed_b.episode_number:
+                return False
+            return cls._isMatchingSeriesTitle(parsed_a.normalized_title, parsed_b.normalized_title)
+
+        # 記号や放送枠を除いた正規化タイトルが完全一致する場合
+        if key_a == key_b:
+            return True
+
+        # 片方の局だけタイトルから話数を省略しているケース (例: "作品名 #5" vs "作品名" / "作品名「副題」")
+        if (parsed_a is None) != (parsed_b is None):
+            parsed_with_ep = parsed_a if parsed_a is not None else parsed_b
+            other_cleaned = cleaned_b if parsed_a is not None else cleaned_a
+            assert parsed_with_ep is not None
+
+            other_subtitle_match = QUOTED_SUBTITLE_PATTERN.search(other_cleaned)
+            other_subtitle = other_subtitle_match.group('subtitle').strip() if other_subtitle_match is not None else None
+            other_base_key = NormalizeSeriesTitle(QUOTED_SUBTITLE_PATTERN.sub('', other_cleaned).strip(' 　・:-'))
+            if not other_base_key or not cls._isMatchingSeriesTitle(parsed_with_ep.normalized_title, other_base_key):
+                return False
+            if parsed_with_ep.subtitle is not None and other_subtitle is not None:
+                return NormalizeSeriesTitle(parsed_with_ep.subtitle) == NormalizeSeriesTitle(other_subtitle)
+            return True
+
+        return False
 
 
     def __getJikkyoChannelID(self, program_title: str | None) -> str | None:
@@ -152,59 +421,7 @@ class JikkyoClient:
         if (self.network_id, self.service_id) in self.KOUHAKU_SERVICES and program_title and '紅白歌合戦' in program_title:
             return 'jk1'
 
-        # ネットワーク ID + サービス ID に対応する実況チャンネル ID を特定する
-        for jikkyo_channel in JikkyoClient.JIKKYO_CHANNELS:
-
-            # マッチ条件が複雑すぎるので、絞り込みのための関数を定義する
-            def match() -> bool:
-
-                # jikkyo_channels.json に定義されている NID と SID
-                jikkyo_network_id = jikkyo_channel['network_id']
-                jikkyo_service_id = int(jikkyo_channel['service_id'], 0)  # 16進数の文字列を数値に変換
-
-                # NID と SID が一致する
-                # BS・CS の場合はこれだけで OK
-                if self.network_id == jikkyo_network_id and self.service_id == jikkyo_service_id:
-                    return True
-
-                # NID が地上波の ID 範囲 (0x7880 ～ 0x7fef) で、かつ jikkyo_channels.json 記載の NID が 15（地上波）であれば
-                # jikkyo_channels.json 記載の地上波の NID はなぜか 15 で固定なので、地上波で絞り込めたら後はサービス ID のみで特定する
-                if 0x7880 <= self.network_id <= 0x7fef and jikkyo_network_id == 15:
-
-                    # サービス ID が一致する
-                    if self.service_id == jikkyo_service_id:
-                        return True
-
-                    # サブチャンネル用で、jikkyo_channels.json にはサブチャンネルは定義されていないため必要
-                    # 地上波の場合はサービス ID は別チャンネルと隣合わせにならないようになっているはず
-                    # 地上波のサブチャンネルはおそらく最大3つなのでこれでカバーしきれるはず
-
-                    # 1つ前のサービス ID なら一致する
-                    # たとえば SID が 1025 (NHK総合2・東京) の場合、1つ前の 1024 (NHK総合1・東京) であれば定義があるので一致する
-                    if self.service_id - 1 == jikkyo_service_id:
-                        return True
-
-                    # 2つ前のサービス ID なら一致する
-                    # たとえば SID が 1034 (NHKEテレ3東京) の場合、2つ前の 1032 (NHKEテレ1東京) であれば定義があるので一致する
-                    if self.service_id - 2 == jikkyo_service_id:
-                        return True
-
-                # ここまでの条件に一致しなかったら False を返す
-                # CATV・SKY・BS4K は実況チャンネル/コミュニティ自体が存在しない
-                return False
-
-            # 上記の条件に一致し、かつ実況チャンネル ID が存在する場合のみ
-            # -1 は対応するニコニコ実況チャンネルが存在しないことを示す
-            if match() and jikkyo_channel['jikkyo_id'] != -1:
-                jikkyo_id = 'jk' + str(jikkyo_channel['jikkyo_id'])
-
-                # さらに対照表に存在するかをチェックする
-                # jikkyo_channels.json には現在は存在しない実況チャンネルの ID (ex: jk256) が含まれているため
-                if jikkyo_id in JikkyoClient.JIKKYO_CHANNEL_ID_MAP:
-                    return jikkyo_id
-
-        # 実況チャンネル ID が取得できていなければ None を返す
-        return None
+        return self.getBaseJikkyoChannelID(self.network_id, self.service_id)
 
 
     async def getStatus(self) -> JikkyoChannelStatus | None:
@@ -218,11 +435,28 @@ class JikkyoClient:
 
         # ネットワーク ID + サービス ID に対応するニコニコ実況チャンネルがない場合は None を返す
         ## 実況チャンネルが昔から存在しない CS や、2020年12月のニコニコ実況リニューアルで廃止された BS スカパーのチャンネルなどが該当
-        if self.jikkyo_id is None or self.jikkyo_id not in self.__jikkyo_channels_statuses:
+        if self.jikkyo_id is None:
             return None
 
-        # このインスタンスに紐づく実況チャンネルのステータスを返す
-        return self.__jikkyo_channels_statuses[self.jikkyo_id]
+        # 単一チャンネル時は従来どおり該当チャンネルのステータスをそのまま返す
+        if len(self.merged_jikkyo_ids) == 1:
+            return self.__jikkyo_channels_statuses.get(self.jikkyo_id)
+
+        # 同時放送で複数チャンネルを合算しているときは、有効な各局の勢い・視聴者数・コメント数を合算する
+        valid_statuses = [
+            self.__jikkyo_channels_statuses[jikkyo_id]
+            for jikkyo_id in self.merged_jikkyo_ids
+            if jikkyo_id in self.__jikkyo_channels_statuses
+            and self.__jikkyo_channels_statuses[jikkyo_id]['force'] != -1
+        ]
+        if len(valid_statuses) == 0:
+            return self.__jikkyo_channels_statuses.get(self.jikkyo_id)
+
+        return {
+            'force': sum(status['force'] for status in valid_statuses),
+            'viewers': sum(status['viewers'] for status in valid_statuses),
+            'comments': sum(status['comments'] for status in valid_statuses),
+        }
 
 
     @classmethod
@@ -291,6 +525,7 @@ class JikkyoClient:
                 nicolive_watch_session_url = None,
                 nicolive_watch_session_error = None,
                 comment_session_url = None,
+                additional_comment_session_urls = [],
                 is_nxjikkyo_exclusive = is_nxjikkyo_exclusive,
             )
 
@@ -299,6 +534,12 @@ class JikkyoClient:
 
         # NX-Jikkyo の旧ニコニコ生放送「コメント受信用 WebSocket API」互換の WebSocket API の URL を生成
         comment_session_url = f'wss://nx-jikkyo.tsukumijima.net/api/v1/channels/{self.jikkyo_id}/ws/comment'
+
+        # 同時放送の他局から追加でコメントを受信する NX-Jikkyo の WebSocket API URL 一覧を生成
+        additional_comment_session_urls = [
+            f'wss://nx-jikkyo.tsukumijima.net/api/v1/channels/{jikkyo_id}/ws/comment'
+            for jikkyo_id in self.additional_jikkyo_ids
+        ]
 
         # 現在は NX-Jikkyo のみ存在するニコニコ実況チャンネル or 未ログイン or ニコニコアカウントと連携していない場合は、
         # ニコ生側の「視聴セッション維持用 WebSocket API」の URL は取得せず、そのまま NX-Jikkyo の WebSocket API の URL のみを返す
@@ -313,6 +554,7 @@ class JikkyoClient:
                 nicolive_watch_session_url = None,
                 nicolive_watch_session_error = None,
                 comment_session_url = comment_session_url,
+                additional_comment_session_urls = additional_comment_session_urls,
                 is_nxjikkyo_exclusive = is_nxjikkyo_exclusive,
             )
 
@@ -344,6 +586,7 @@ class JikkyoClient:
                     nicolive_watch_session_url = None,
                     nicolive_watch_session_error = '現在放送中のニコニコ実況番組が見つかりませんでした。',
                     comment_session_url = comment_session_url,
+                    additional_comment_session_urls = additional_comment_session_urls,
                     is_nxjikkyo_exclusive = is_nxjikkyo_exclusive,
                 )
 
@@ -375,6 +618,7 @@ class JikkyoClient:
                         nicolive_watch_session_url = None,
                         nicolive_watch_session_error = ex.args[0],
                         comment_session_url = comment_session_url,
+                        additional_comment_session_urls = additional_comment_session_urls,
                         is_nxjikkyo_exclusive = is_nxjikkyo_exclusive,
                     )
                 wsendpoint_api_response = await get_session()
@@ -396,6 +640,7 @@ class JikkyoClient:
                         f'(HTTP Error {wsendpoint_api_response.status_code}{error_code})'
                     ),
                     comment_session_url = comment_session_url,
+                    additional_comment_session_urls = additional_comment_session_urls,
                     is_nxjikkyo_exclusive = is_nxjikkyo_exclusive,
                 )
 
@@ -407,6 +652,7 @@ class JikkyoClient:
                 nicolive_watch_session_url = None,
                 nicolive_watch_session_error = 'ニコニコ生放送に接続できませんでした。ニコニコで障害が発生している可能性があります。',
                 comment_session_url = comment_session_url,
+                additional_comment_session_urls = additional_comment_session_urls,
                 is_nxjikkyo_exclusive = is_nxjikkyo_exclusive,
             )
 
@@ -416,6 +662,7 @@ class JikkyoClient:
             nicolive_watch_session_url = wsendpoint_api_response.json()['data']['url'],
             nicolive_watch_session_error = None,
             comment_session_url = comment_session_url,
+            additional_comment_session_urls = additional_comment_session_urls,
             is_nxjikkyo_exclusive = is_nxjikkyo_exclusive,
         )
 
@@ -424,8 +671,64 @@ class JikkyoClient:
         """
         ニコニコ実況 過去ログ API から過去ログコメントを取得し、DPlayer が受け付けるコメント形式に変換して返す
         何らかの理由で取得できなかった場合は is_success が False になる
+        同時放送で複数の実況チャンネルが対象の場合は、各局の過去ログを並列取得して時刻順に結合する
 
         Args:
+            recording_start_time (datetime): 録画開始時刻
+            recording_end_time (datetime): 録画終了時刻
+
+        Returns:
+            schemas.JikkyoComments: 過去ログコメントのリスト
+        """
+
+        if self.jikkyo_id is None:
+            return schemas.JikkyoComments(
+                is_success = False,
+                comments = [],
+                detail = 'このチャンネルはニコニコ実況に対応していません。',
+            )
+
+        if len(self.merged_jikkyo_ids) == 1:
+            return await self.__fetchSingleChannelJikkyoComments(
+                self.jikkyo_id,
+                recording_start_time,
+                recording_end_time,
+            )
+
+        # 同時放送の対象局を並列取得し、1局でも取得できれば時刻順に結合して返す
+        results = await asyncio.gather(*(
+            self.__fetchSingleChannelJikkyoComments(jikkyo_id, recording_start_time, recording_end_time)
+            for jikkyo_id in self.merged_jikkyo_ids
+        ))
+        merged_comments: list[schemas.JikkyoComment] = []
+        has_success = False
+        for result in results:
+            if result.is_success:
+                has_success = True
+                merged_comments.extend(result.comments)
+
+        if has_success is False:
+            return results[0]
+
+        merged_comments.sort(key=lambda comment: comment.time)
+        return schemas.JikkyoComments(
+            is_success = True,
+            comments = merged_comments,
+            detail = '過去ログコメントを取得しました。',
+        )
+
+
+    async def __fetchSingleChannelJikkyoComments(
+        self,
+        jikkyo_id: str,
+        recording_start_time: datetime,
+        recording_end_time: datetime,
+    ) -> schemas.JikkyoComments:
+        """
+        指定した単一の実況チャンネル ID から過去ログコメントを取得し、DPlayer 形式へ変換して返す
+
+        Args:
+            jikkyo_id (str): 実況チャンネル ID (ex: jk9)
             recording_start_time (datetime): 録画開始時刻
             recording_end_time (datetime): 録画終了時刻
 
@@ -438,7 +741,7 @@ class JikkyoClient:
         try:
             start_time = int(recording_start_time.timestamp())
             end_time = int(recording_end_time.timestamp())
-            kakolog_api_url = f'https://jikkyo.tsukumijima.net/api/kakolog/{self.jikkyo_id}?starttime={start_time}&endtime={end_time}&format=json'
+            kakolog_api_url = f'https://jikkyo.tsukumijima.net/api/kakolog/{jikkyo_id}?starttime={start_time}&endtime={end_time}&format=json'
             async with HTTPX_CLIENT() as client:
                 kakolog_api_response = await client.get(kakolog_api_url, timeout=30)
         except (httpx.NetworkError, httpx.TimeoutException):  # 接続エラー（サーバー再起動やタイムアウトなど）

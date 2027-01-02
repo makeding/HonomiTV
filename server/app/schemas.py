@@ -1219,6 +1219,8 @@ class JikkyoWebSocketInfo(BaseModel):
     nicolive_watch_session_error: str | None = None
     # コメント受信用 WebSocket API の URL (NX-Jikkyo)
     comment_session_url: str | None
+    # 同時放送の他局から追加でコメントを受信する WebSocket API の URL 一覧 (NX-Jikkyo)
+    additional_comment_session_urls: list[str] = Field(default_factory=list)
     # 現在は NX-Jikkyo のみ存在するニコニコ実況チャンネルかどうか
     is_nxjikkyo_exclusive: bool
 

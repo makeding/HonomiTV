@@ -861,3 +861,8 @@ class Program(TortoiseModel):
         for index in range(0, len(deleted_program_ids), 500):
             async with transactions.in_transaction():
                 await Program.filter(id__in=deleted_program_ids[index:index + 500]).delete()
+
+        # TOKYO MX / BS11 / サンテレビ間で同一 EPG の同時放送となっている番組を永続テーブルへ記録する
+        # (通常の programs テーブルは放送終了から 12 時間で削除されるため、過去ログ合算用の履歴を別途残す)
+        from app.models.JikkyoSimulcastProgram import JikkyoSimulcastProgram
+        await JikkyoSimulcastProgram.syncFromPrograms()
