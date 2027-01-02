@@ -802,6 +802,18 @@ async function onQuickReserve(programId: string, channel: IChannel, program: ITi
     }
 }
 
+function parseDateQueryParam(raw: unknown): Dayjs | null {
+    if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+    const parsed = dayjs(`${raw}T04:00:00+09:00`);
+    return parsed.isValid() ? parsed : null;
+}
+
+function getTodayBroadcastDateString(): string {
+    const now = dayjs();
+    const today = now.hour() < 4 ? now.subtract(1, 'day') : now;
+    return today.format('YYYY-MM-DD');
+}
+
 // ライフサイクル
 onMounted(async () => {
     // ウィンドウリサイズイベントリスナーを登録
@@ -811,9 +823,10 @@ onMounted(async () => {
     // サーバー設定を取得（バックエンド種別の判定用）
     await serverSettingsStore.fetchServerSettingsOnce();
 
-    // 番組表データの初期ロード (URL の #hash でチャンネル種別が指定されていれば優先する)
+    // 番組表データの初期ロード (URL の #hash / ?date= が指定されていれば優先する)
     const initialChannelType = hashToChannelTypePretty(route.hash);
-    await timetableStore.initialLoad(initialChannelType);
+    const initialDate = parseDateQueryParam(route.query.date);
+    await timetableStore.initialLoad(initialChannelType, initialDate);
 
     if (timetableStore.selected_channel_type !== null) {
         const baseHash = channelTypePrettyToHash(timetableStore.selected_channel_type);
@@ -845,6 +858,14 @@ watch(() => route.hash, (newHash) => {
     }
 });
 
+watch(() => route.query.date, (newDateParam) => {
+    if (!timetableStore.is_initial_load_completed) return;
+    const targetDate = parseDateQueryParam(newDateParam);
+    if (targetDate !== null && !targetDate.isSame(timetableStore.selected_date, 'day')) {
+        timetableStore.changeDate(targetDate);
+    }
+});
+
 onUnmounted(() => {
     // ウィンドウリサイズイベントリスナーを解除
     window.removeEventListener('resize', onWindowResize);
@@ -858,10 +879,23 @@ onUnmounted(() => {
     timetableStore.reset();
 });
 
-// 日付が変更されたら、日付表示オフセットをリセット
-// これにより、日付変更後はボタンに選択された日付が表示される
-watch(() => timetableStore.selected_date, () => {
+// 日付が変更されたら、日付表示オフセットをリセットし、URL の ?date= クエリを同期する
+// これにより、日付変更後はボタンに選択された日付が表示され、リロード・共有時にも日付が維持される
+watch(() => timetableStore.selected_date, (newDate) => {
     timetableStore.setDateDisplayOffset(0);
+    if (!timetableStore.is_initial_load_completed) return;
+    const dateStr = newDate.format('YYYY-MM-DD');
+    const isToday = dateStr === getTodayBroadcastDateString();
+    const currentParam = typeof route.query.date === 'string' ? route.query.date : null;
+    if (isToday) {
+        if (currentParam !== null) {
+            const nextQuery = { ...route.query };
+            delete nextQuery.date;
+            router.replace({ query: nextQuery, hash: route.hash }).catch(() => {});
+        }
+    } else if (currentParam !== dateStr) {
+        router.replace({ query: { ...route.query, date: dateStr }, hash: route.hash }).catch(() => {});
+    }
 });
 
 </script>
